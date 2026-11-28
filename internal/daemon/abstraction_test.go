@@ -1160,3 +1160,53 @@ func TestBoundWordIsNotRehomed(t *testing.T) {
 		t.Fatal("a word heading its own percept owns it however faint the bond")
 	}
 }
+
+// Cross-tongue reuse binds an unbound word in another tongue ("kurt") onto a
+// percept already named in English ("wolf"). An English word that never saw its
+// own percept ("activity" beside "a muddy leather football") must not steal that
+// English-named percept via cross-tongue reuse, while a Turkish word still binds.
+func TestCrossTongueReuseDoesNotStealSameTonguePercept(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+	ballC := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "a muddy leather football",
+		Template: "a muddy leather football", Category: "noun", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(ballC); err != nil {
+		t.Fatal(err)
+	}
+	ballEp := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "vision", Content: "a muddy leather football",
+		Template: "a muddy leather football", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(ballEp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(ballC.ID, ballEp.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	footballW, _, err := s.WordNode("football", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(footballW.ID, ballC.ID, memory.RelNames, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	activityW, _, err := s.WordNode("activity", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(activityW.ID, ballEp.ID, memory.RelTemporal, 0.6); err != nil {
+		t.Fatal(err)
+	}
+	futbolW, _, err := s.WordNode("futbol", "tr", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(futbolW.ID, ballEp.ID, memory.RelTemporal, 0.6); err != nil {
+		t.Fatal(err)
+	}
+	d.growAbstractions()
+	if w := edgeWeightRel(t, s, activityW.ID, ballC.ID, memory.RelNames); w != 0 {
+		t.Fatalf("same-tongue unshown word must not steal an English-named percept: activity->football %v", w)
+	}
+	if w := edgeWeightRel(t, s, futbolW.ID, ballC.ID, memory.RelNames); w < namesWriteFloor {
+		t.Fatalf("second-tongue word must still bind via cross-tongue reuse: futbol->football %v", w)
+	}
+}

@@ -635,7 +635,7 @@ func (d *Daemon) momentBoundRoles(momentID uint64) bool {
 // fewer than two given arguments to the single-role path, and a question whose given arguments do
 // not all meet in one proposition to the gap admission.
 func (d *Daemon) planMultiRoleQuestion(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Wh != "what" && frame.Wh != "who" && frame.Wh != "which" {
+	if (frame.Wh != "what" && frame.Wh != "who" && frame.Wh != "which") || frame.Action.Phrase == "be" {
 		return "", false
 	}
 	rel, knowns := d.multiRoleQuestionParts(frame.Lang, raw)
@@ -752,7 +752,7 @@ func (d *Daemon) matchProposition(rel *memory.Fragment, knowns []*memory.Fragmen
 // when the question is not a relational role question, so the planner's older
 // handling stands.
 func (d *Daemon) planRoleQuestion(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Wh != "what" && frame.Wh != "who" && frame.Wh != "which" {
+	if (frame.Wh != "what" && frame.Wh != "who" && frame.Wh != "which") || frame.Action.Phrase == "be" {
 		return "", false
 	}
 	rel, known, rival, knownRole, verb := d.analyzeRoleQuestion(frame.Lang, raw)
@@ -1420,30 +1420,39 @@ func (d *Daemon) retractProposition(rel string, agent, patient uint64) []uint64 
 // by climbing a derived kind edge to a superordinate the member no longer grounds under,
 // is affirmed hedged, and what neither reaches is denied plainly. It returns false when
 // the turn is not an is-a question or its terms ground in nothing.
-func (d *Daemon) planIsA(frame grammar.Frame) (string, bool) {
+func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	// An is-a question is a copular question with two grounded arguments: "is a cat
-	// an animal". The copula and the arguments are read from comprehension, not a
-	// surface template, so any phrasing that parses to them is answered alike. One
-	// grounded argument is a definition ("what is a cat"), left to its own path.
+	// an animal". The copula and the arguments are read from comprehension, so any
+	// phrasing that parses to them is answered alike. One grounded argument is a
+	// definition ("what is a cat"), left to its own path.
 	if frame.Force != grammar.ForceQuestion || frame.Action.Phrase != "be" {
 		return "", false
 	}
 	// A copula question carrying a locative preposition asks a place ("is the leaf
-	// on the tree"), not a category, so it is left to the polar path which reads the
-	// preposition and assesses the placed proposition.
+	// on the tree"), left to the polar path which reads the preposition and assesses
+	// the placed proposition.
 	if frame.LocPrep != "" {
 		return "", false
 	}
-	// Subject-auxiliary inversion puts the subject ("a cat") in the patient slot
-	// and the predicate ("an animal") in the agent slot, so the member is the
-	// patient and the category the agent. If the slots came the other way, the
-	// abstraction is the category whichever side it landed.
+	// Subject-auxiliary inversion ("is a cat an animal") and Turkish copular questions
+	// ("kedi bir hayvan mı") place the subject in Patient and the predicate in Agent.
+	// Only an un-inverted verb-medial question ("a cat is an animal?") puts the subject
+	// before the copula in Agent and the predicate in Patient. Never swap by isCategory:
+	// swapping when only the subject is a category turns "is a furniture an object" into
+	// "an object is not a furniture" and turns "is an animal a dog" into "yes, a dog is
+	// an animal".
 	member, cat := frame.Patient.Concept, frame.Agent.Concept
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	if lang != "tr" && lang != "la" {
+		if toks, _ := grammar.Tokenize(raw); len(toks) > 0 && d.gram.WordClass(lang, toks[0]) != "cop" {
+			member, cat = frame.Agent.Concept, frame.Patient.Concept
+		}
+	}
 	if member == nil || cat == nil {
 		return "", false
-	}
-	if d.isCategory(member) && !d.isCategory(cat) {
-		member, cat = cat, member
 	}
 	// Grounded membership answers firmly; a membership only TOLD answers a hedged yes,
 	// since it rests on the telling, not on what GOLEM has seen the thing to be. A

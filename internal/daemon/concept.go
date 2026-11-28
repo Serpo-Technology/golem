@@ -732,6 +732,15 @@ func (d *Daemon) growAbstractions() (born int) {
 				}
 			}
 		}
+		// Cross-tongue reuse binds an unbound second-tongue word ("kurt") to a percept
+		// already named in another tongue ("wolf"). When the candidate percept already
+		// carries its own caption-head name in this word's tongue, a different word in
+		// the same tongue is not a translation seeking that percept; clearing target lets
+		// category words like "table" fall through to refresh their own abstraction while
+		// stopping unshown words from capturing nearby percepts at full strength.
+		if target != 0 && w.Lang != "" && d.hasHeadNameInLang(target, w.Lang) {
+			target = 0
+		}
 		if target != 0 {
 			// The bind must land on something real: a percept, or a concept this
 			// word already names outright (an abstract noun refreshing its own
@@ -1043,11 +1052,21 @@ func (d *Daemon) namesOwnPercept(word *memory.Fragment, target uint64) bool {
 // wordNamesConcept reports whether a word form names a concept directly, the test
 // for whether a percept's caption head is its established name.
 func (d *Daemon) wordNamesConcept(form string, conceptID uint64) bool {
+	return d.wordNamesConceptInLang(form, "", conceptID)
+}
+
+// wordNamesConceptInLang reports whether a word form in lang (or any tongue when
+// lang is empty) names a concept directly. It reads the prefetched abstraction
+// index when active so the index and store paths stay byte-identical.
+func (d *Daemon) wordNamesConceptInLang(form, lang string, conceptID uint64) bool {
 	if idx := d.absIdx; idx != nil {
 		// WordNodesByForms matches SQLite lower(content) against a Go-lowered form, so the
 		// index mirrors that asymmetry: the key was folded ASCII-only like the column, and
 		// the lookup form is folded with Go's Unicode ToLower like the query argument.
 		for _, w := range idx.wordsByForm[strings.ToLower(form)] {
+			if lang != "" && w.Lang != lang {
+				continue
+			}
 			if _, ok := idx.namesByWord[w.ID][conceptID]; ok {
 				return true
 			}
@@ -1060,7 +1079,13 @@ func (d *Daemon) wordNamesConcept(form string, conceptID uint64) bool {
 	}
 	ids := make([]uint64, 0, len(words))
 	for _, w := range words {
+		if lang != "" && w.Lang != lang {
+			continue
+		}
 		ids = append(ids, w.ID)
+	}
+	if len(ids) == 0 {
+		return false
 	}
 	edges, err := d.store.LinksFromRel(ids, memory.RelNames)
 	if err != nil {
@@ -1068,6 +1093,26 @@ func (d *Daemon) wordNamesConcept(form string, conceptID uint64) bool {
 	}
 	for _, e := range edges {
 		if e.To == conceptID {
+			return true
+		}
+	}
+	return false
+}
+
+// hasHeadNameInLang reports whether a sensory percept already has a content word of
+// its caption naming it in lang. Used to keep cross-tongue reuse scoped to tongues
+// that do not already own a basic-level name on the percept.
+func (d *Daemon) hasHeadNameInLang(conceptID uint64, lang string) bool {
+	frags, err := d.store.FragmentsByIDs([]uint64{conceptID})
+	if err != nil || len(frags) != 1 {
+		return false
+	}
+	f := frags[0]
+	if _, ok := abstractionLemma(f.Template); ok || f.Category == "relation" {
+		return false
+	}
+	for _, fld := range strings.Fields(f.Content) {
+		if d.wordNamesConceptInLang(fld, lang, f.ID) {
 			return true
 		}
 	}

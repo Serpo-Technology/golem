@@ -3056,3 +3056,92 @@ func TestPartWholeWhNamesParts(t *testing.T) {
 		t.Fatalf("a whole with no parts should admit the gap: %q", got)
 	}
 }
+
+// A copular definition question ("what is a green leaf") must reach the
+// definition path even when a modifier inside the caption ("green") also names
+// a relation concept. Otherwise planRoleQuestion treats the modifier as a verb
+// and answers "I do not know what yet."
+func TestCopularWhatIsNotHijackedByRelationModifier(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+	leaf := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "a green leaf",
+		Template: "a green leaf", Category: "noun", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(leaf); err != nil {
+		t.Fatal(err)
+	}
+	leafEp := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "vision", Content: "a green leaf",
+		Template: "a green leaf", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(leafEp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(leaf.ID, leafEp.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	leafW, _, err := s.WordNode("leaf", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(leafW.ID, leaf.ID, memory.RelNames, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	greenRel := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "green",
+		Template: "rel:en:green", Category: "relation", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(greenRel); err != nil {
+		t.Fatal(err)
+	}
+	greenW, _, err := s.WordNode("green", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(greenW.ID, greenRel.ID, memory.RelNames, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got := say(t, d, "what is a green leaf").Say
+	if strings.Contains(strings.ToLower(got), "do not know what") {
+		t.Fatalf("copular definition was hijacked as a role question: %q", got)
+	}
+	if !strings.Contains(strings.ToLower(got), "leaf") {
+		t.Fatalf("expected definition of leaf, got %q", got)
+	}
+}
+
+// An inverted is-a question keeps the asked subject and predicate order even
+// when only the subject is an abstraction ("is an animal a dog" or "is a
+// furniture an object"). Swapping by isCategory reversed the question and could
+// affirm the converse.
+func TestPlanIsADoesNotInvertCategorySubject(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+	dog := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "a brown dog",
+		Template: "a brown dog", Category: "noun", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(dog); err != nil {
+		t.Fatal(err)
+	}
+	dogEp := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "vision", Content: "a brown dog",
+		Template: "a brown dog", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(dogEp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(dog.ID, dogEp.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	animal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "animal",
+		Template: "abs:en:animal", Category: "noun", Limbic: d.chem.Snapshot(), Time: now}
+	if _, err := s.Encode(animal); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkRel(animal.ID, dog.ID, memory.RelGrounds, 0.5); err != nil {
+		t.Fatal(err)
+	}
+	dogW, _, _ := s.WordNode("dog", "en", d.chem.Snapshot(), now)
+	animalW, _, _ := s.WordNode("animal", "en", d.chem.Snapshot(), now)
+	_ = s.LinkRel(dogW.ID, dog.ID, memory.RelNames, 0.8)
+	_ = s.LinkRel(animalW.ID, animal.ID, memory.RelNames, 0.8)
+
+	if got := say(t, d, "is a dog an animal").Say; got != "Yes, a dog is an animal." {
+		t.Fatalf("expected firm yes for member->category, got %q", got)
+	}
+	if got := say(t, d, "is an animal a dog").Say; got != "No, an animal is not a dog." {
+		t.Fatalf("category->member must not invert into member->category, got %q", got)
+	}
+}

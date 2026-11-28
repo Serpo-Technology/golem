@@ -1108,7 +1108,7 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// "Is a cat an animal": an is-a question, recognized from its comprehended
 	// frame (a copular question over two concepts) and settled against the category
 	// hierarchy rather than the relation graph a polar question reads.
-	if ans, ok := d.planIsA(frame); ok {
+	if ans, ok := d.planIsA(frame, raw); ok {
 		return ans, nil
 	}
 
