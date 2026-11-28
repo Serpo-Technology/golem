@@ -57,9 +57,66 @@ func (d *Daemon) growFeatures() (built int) {
 		fmt.Fprintf(d.out, "feature error: %v\n", err)
 		return 0
 	}
+	// Prefetch grounds edges and grounded episodes across all concepts once so
+	// conceptCompany, feature mining, and weighConceptInformation read memory
+	// instead of issuing thousands of per-concept SQLite queries.
+	allConceptIDs := make([]uint64, len(concepts))
+	for i, c := range concepts {
+		allConceptIDs[i] = c.ID
+	}
+	groundsByConcept := make(map[uint64][]uint64, len(concepts))
+	var firstHopIDs []uint64
+	seenFirst := map[uint64]bool{}
+	if gEdges, err := d.store.LinksFromRel(allConceptIDs, memory.RelGrounds); err == nil {
+		for _, e := range gEdges {
+			groundsByConcept[e.From] = append(groundsByConcept[e.From], e.To)
+			if !seenFirst[e.To] {
+				seenFirst[e.To] = true
+				firstHopIDs = append(firstHopIDs, e.To)
+			}
+		}
+	}
+	fragByID := map[uint64]*memory.Fragment{}
+	if len(firstHopIDs) > 0 {
+		if frs, err := d.store.FragmentsByIDs(firstHopIDs); err == nil {
+			for _, f := range frs {
+				fragByID[f.ID] = f
+			}
+		}
+	}
+	var constellationIDs []uint64
+	seenConst := map[uint64]bool{}
+	for _, f := range fragByID {
+		if f.Kind == memory.KindConcept && !seenConst[f.ID] {
+			seenConst[f.ID] = true
+			constellationIDs = append(constellationIDs, f.ID)
+		}
+	}
+	deepGroundsByConcept := map[uint64][]uint64{}
+	var deepIDs []uint64
+	seenDeep := map[uint64]bool{}
+	if len(constellationIDs) > 0 {
+		if dEdges, err := d.store.LinksFromRel(constellationIDs, memory.RelGrounds); err == nil {
+			for _, e := range dEdges {
+				deepGroundsByConcept[e.From] = append(deepGroundsByConcept[e.From], e.To)
+				if _, ok := fragByID[e.To]; !ok && !seenDeep[e.To] {
+					seenDeep[e.To] = true
+					deepIDs = append(deepIDs, e.To)
+				}
+			}
+		}
+	}
+	if len(deepIDs) > 0 {
+		if frs, err := d.store.FragmentsByIDs(deepIDs); err == nil {
+			for _, f := range frs {
+				fragByID[f.ID] = f
+			}
+		}
+	}
+
 	// Discovered features come from the whole concept graph at once: which
 	// company recurs across enough concepts to count as a shared trait.
-	company, err := d.conceptCompany(concepts)
+	company, err := d.conceptCompany(concepts, groundsByConcept)
 	if err != nil {
 		fmt.Fprintf(d.out, "feature error: %v\n", err)
 		return 0
@@ -67,14 +124,48 @@ func (d *Daemon) growFeatures() (built int) {
 	// First pass: gather every concept's candidate features, uncapped, and
 	// count how many concepts carry each, so the second pass can weigh a
 	// feature by how much it discriminates rather than how often it recurs.
+	episodesByConcept := make(map[uint64][]*memory.Fragment, len(concepts))
 	candidates := make(map[uint64][]featureShare, len(concepts))
 	df := map[string]int{}
 	for _, c := range concepts {
-		episodes, err := d.conceptEpisodes(c.ID)
-		if err != nil {
-			fmt.Fprintf(d.out, "feature error: %v\n", err)
-			return built
+		var episodes []*memory.Fragment
+		seenEp := map[uint64]bool{}
+		var consts []uint64
+		for _, tid := range groundsByConcept[c.ID] {
+			f := fragByID[tid]
+			if f == nil {
+				continue
+			}
+			switch f.Kind {
+			case memory.KindEpisodic:
+				if !seenEp[f.ID] {
+					seenEp[f.ID] = true
+					episodes = append(episodes, f)
+				}
+			case memory.KindConcept:
+				consts = append(consts, f.ID)
+			}
 		}
+		if len(consts) > 0 {
+			seenDeepEp := map[uint64]bool{}
+			for _, cid := range consts {
+				for _, did := range deepGroundsByConcept[cid] {
+					if seenDeepEp[did] {
+						continue
+					}
+					seenDeepEp[did] = true
+					if f := fragByID[did]; f != nil && f.Kind == memory.KindEpisodic && !seenEp[f.ID] {
+						seenEp[f.ID] = true
+						episodes = append(episodes, f)
+					}
+				}
+			}
+		}
+		sort.Slice(episodes, func(i, j int) bool { return episodes[i].ID > episodes[j].ID })
+		if len(episodes) > featureEpisodeCap {
+			episodes = episodes[:featureEpisodeCap]
+		}
+		episodesByConcept[c.ID] = episodes
 		feats := mergeShares(mineFeatures(d, episodes), company[c.ID])
 		candidates[c.ID] = feats
 		for _, f := range feats {
@@ -138,7 +229,7 @@ func (d *Daemon) growFeatures() (built int) {
 		d.event(events.Event{Ev: "feature", Count: built})
 	}
 	d.refreshUniversalFeats(concepts)
-	d.weighConceptInformation(concepts)
+	d.weighConceptInformation(concepts, episodesByConcept)
 	return built
 }
 
@@ -221,7 +312,7 @@ const (
 	taughtInfoBoost = 0.5 // the durability a deliberate teaching is worth
 )
 
-func (d *Daemon) weighConceptInformation(concepts []*memory.Fragment) {
+func (d *Daemon) weighConceptInformation(concepts []*memory.Fragment, episodesByConcept map[uint64][]*memory.Fragment) {
 	if len(concepts) == 0 {
 		return
 	}
@@ -237,12 +328,10 @@ func (d *Daemon) weighConceptInformation(concepts []*memory.Fragment) {
 			}
 		}
 	}
+	infos := make(map[uint64]float64, len(concepts))
+	var refreshIDs []uint64
 	for _, c := range concepts {
-		episodes, err := d.conceptEpisodes(c.ID)
-		if err != nil {
-			fmt.Fprintf(d.out, "information error: %v\n", err)
-			continue
-		}
+		episodes := episodesByConcept[c.ID]
 		channels := map[string]bool{}
 		for _, f := range episodes {
 			channels[f.Channel] = true
@@ -254,21 +343,22 @@ func (d *Daemon) weighConceptInformation(concepts []*memory.Fragment) {
 			info += taughtInfoBoost
 		}
 		info = clampUnit(info)
-		if err := d.store.SetInfo(c.ID, info); err != nil {
-			fmt.Fprintf(d.out, "information error: %v\n", err)
-			continue
-		}
+		infos[c.ID] = info
 		// Persistence by information: the experience under an informative
 		// concept is refreshed so it outlives the decay, while a node
 		// repeated in one fixed context is left to fade despite its count.
 		if info >= durableInfoGate {
-			ids := make([]uint64, 0, len(episodes))
 			for _, f := range episodes {
-				ids = append(ids, f.ID)
+				refreshIDs = append(refreshIDs, f.ID)
 			}
-			if err := d.store.Refresh(ids); err != nil {
-				fmt.Fprintf(d.out, "information error: %v\n", err)
-			}
+		}
+	}
+	if err := d.store.SetInfoBatch(infos); err != nil {
+		fmt.Fprintf(d.out, "information error: %v\n", err)
+	}
+	if len(refreshIDs) > 0 {
+		if err := d.store.Refresh(refreshIDs); err != nil {
+			fmt.Fprintf(d.out, "information error: %v\n", err)
 		}
 	}
 }
@@ -453,12 +543,15 @@ func mergeShares(surface, discovered []featureShare) []featureShare {
 // concepts to be a shared trait. The result is, per concept, the "co:"
 // features its company earned, so two concepts with no word in common but
 // the same neighborhood come to share a feature node.
-func (d *Daemon) conceptCompany(concepts []*memory.Fragment) (map[uint64][]featureShare, error) {
+func (d *Daemon) conceptCompany(concepts []*memory.Fragment, groundsByConcept map[uint64][]uint64) (map[uint64][]featureShare, error) {
 	glossByID := make(map[uint64]string, len(concepts))
+	byTemplate := make(map[string]*memory.Fragment, len(concepts))
 	for _, c := range concepts {
 		glossByID[c.ID] = c.Content
+		if _, seen := byTemplate[c.Template]; !seen {
+			byTemplate[c.Template] = c
+		}
 	}
-	byTemplate := map[string]*memory.Fragment{} // resolved concept per template, cached
 	resolve := func(tpl string) (*memory.Fragment, error) {
 		if c, ok := byTemplate[tpl]; ok {
 			return c, nil
@@ -468,55 +561,71 @@ func (d *Daemon) conceptCompany(concepts []*memory.Fragment) (map[uint64][]featu
 		return c, err
 	}
 
-	shareOf := make(map[uint64]map[uint64]float64, len(concepts))
+	// Batch outgoing temporal/successor edges and neighbor fragments once across
+	// all grounded episodes instead of querying per concept.
+	var allEpIDs []uint64
+	seenEp := map[uint64]bool{}
 	for _, c := range concepts {
-		grounds, err := d.store.LinksFromRel([]uint64{c.ID}, memory.RelGrounds)
-		if err != nil {
-			return nil, err
-		}
-		epIDs := make([]uint64, 0, len(grounds))
-		for _, g := range grounds {
-			epIDs = append(epIDs, g.To)
-		}
-		if len(epIDs) == 0 {
-			continue
-		}
-		edges, err := d.store.LinksFrom(epIDs)
-		if err != nil {
-			return nil, err
-		}
-		neighborIDs := make([]uint64, 0, len(edges))
-		for _, e := range edges {
-			if e.Rel == memory.RelTemporal || e.Rel == memory.RelSuccessor {
-				neighborIDs = append(neighborIDs, e.To)
+		for _, id := range groundsByConcept[c.ID] {
+			if !seenEp[id] {
+				seenEp[id] = true
+				allEpIDs = append(allEpIDs, id)
 			}
 		}
-		neighbors, err := d.fragmentsByIDsTiered(neighborIDs)
+	}
+	edgesByEp := map[uint64][]memory.LinkEdge{}
+	var allNeighborIDs []uint64
+	seenNeighbor := map[uint64]bool{}
+	if len(allEpIDs) > 0 {
+		allEdges, err := d.store.LinksFrom(allEpIDs)
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[uint64]*memory.Fragment, len(neighbors))
-		for _, f := range neighbors {
-			byID[f.ID] = f
-		}
-		mass := map[uint64]float64{}
-		for _, e := range edges {
+		for _, e := range allEdges {
 			if e.Rel != memory.RelTemporal && e.Rel != memory.RelSuccessor {
 				continue
 			}
-			nf := byID[e.To]
-			if nf == nil || nf.Kind != memory.KindEpisodic ||
-				nf.Channel == utteranceChannel || nf.Channel == thoughtChannel {
-				continue
+			edgesByEp[e.From] = append(edgesByEp[e.From], e)
+			if !seenNeighbor[e.To] {
+				seenNeighbor[e.To] = true
+				allNeighborIDs = append(allNeighborIDs, e.To)
 			}
-			company, err := resolve(nf.Template)
-			if err != nil {
-				return nil, err
+		}
+	}
+	byID := make(map[uint64]*memory.Fragment, len(allNeighborIDs))
+	if len(allNeighborIDs) > 0 {
+		neighbors, err := d.fragmentsByIDsTiered(allNeighborIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range neighbors {
+			byID[f.ID] = f
+		}
+	}
+
+	shareOf := make(map[uint64]map[uint64]float64, len(concepts))
+	for _, c := range concepts {
+		epIDs := groundsByConcept[c.ID]
+		if len(epIDs) == 0 {
+			continue
+		}
+		mass := map[uint64]float64{}
+		for _, epID := range epIDs {
+			for _, e := range edgesByEp[epID] {
+				nf := byID[e.To]
+				if nf == nil || nf.Kind != memory.KindEpisodic ||
+					nf.Channel == utteranceChannel || nf.Channel == thoughtChannel {
+					continue
+				}
+				company, err := resolve(nf.Template)
+				if err != nil {
+					return nil, err
+				}
+				if company == nil || company.ID == c.ID {
+					continue
+				}
+				mass[company.ID] += e.Weight * nf.Weight
 			}
-			if company == nil || company.ID == c.ID {
-				continue
-			}
-			mass[company.ID] += e.Weight * nf.Weight
 		}
 		total := 0.0
 		for _, m := range mass {

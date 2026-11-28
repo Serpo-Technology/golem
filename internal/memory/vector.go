@@ -172,6 +172,153 @@ func (s *Store) DeleteHolo(fragmentID uint64) error {
 	return err
 }
 
+// VectorWrite is one embedding write applied in a batch transaction.
+// An empty Role targets vectors (kind space); a non-empty Role targets usage_vectors.
+type VectorWrite struct {
+	ID   uint64
+	Role string
+	Vec  []float32
+}
+
+// SetVectorsBatch writes all kind and usage vectors for a consolidation pass
+// in one SQLite transaction instead of committing per vector.
+func (s *Store) SetVectorsBatch(writes []VectorWrite) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	stmtKind, err := tx.Prepare(`INSERT OR REPLACE INTO vectors (fragment_id, vec) VALUES (?, ?)`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	stmtUsage, err := tx.Prepare(`INSERT OR REPLACE INTO usage_vectors (fragment_id, role, vec) VALUES (?, ?, ?)`)
+	if err != nil {
+		_ = stmtKind.Close()
+		_ = tx.Rollback()
+		return err
+	}
+	for _, w := range writes {
+		if w.Role == "" {
+			if _, err := stmtKind.Exec(w.ID, encodeVec(w.Vec)); err != nil {
+				_ = stmtKind.Close()
+				_ = stmtUsage.Close()
+				_ = tx.Rollback()
+				return err
+			}
+		} else {
+			if _, err := stmtUsage.Exec(w.ID, w.Role, encodeVec(w.Vec)); err != nil {
+				_ = stmtKind.Close()
+				_ = stmtUsage.Close()
+				_ = tx.Rollback()
+				return err
+			}
+		}
+	}
+	_ = stmtKind.Close()
+	_ = stmtUsage.Close()
+	return tx.Commit()
+}
+
+// HasVectors reports whether the store already holds at least one kind or usage
+// vector, so an unchanged-input skip never bypasses an empty vector table.
+func (s *Store) HasVectors() bool {
+	var ok int
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM vectors) OR EXISTS(SELECT 1 FROM usage_vectors)`).Scan(&ok); err != nil {
+		return false
+	}
+	return ok != 0
+}
+
+// HoloCandidateIDs returns fragment IDs that receive at least minRoles incoming
+// agent or patient links. Concepts below this floor can never reach holoMinFillers
+// distinct fillers, so growHolographic skips walking the rest of the graph.
+func (s *Store) HoloCandidateIDs(minRoles int) ([]uint64, error) {
+	rows, err := s.db.Query(`SELECT to_id FROM links
+		WHERE rel IN (?, ?)
+		GROUP BY to_id
+		HAVING COUNT(*) >= ?`, RelAgent, RelPatient, minRoles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uint64
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceHoloBatch replaces the stored holographic records in one transaction,
+// deleting stale or orphaned records and upserting the fresh set without a
+// per-concept commit loop.
+func (s *Store) ReplaceHoloBatch(records map[uint64][]float32) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT fragment_id FROM holo_vectors`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	var stale []uint64
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		if _, keep := records[id]; !keep {
+			stale = append(stale, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if len(stale) > 0 {
+		del, err := tx.Prepare(`DELETE FROM holo_vectors WHERE fragment_id = ?`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		for _, id := range stale {
+			if _, err := del.Exec(id); err != nil {
+				_ = del.Close()
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		_ = del.Close()
+	}
+	if len(records) > 0 {
+		ins, err := tx.Prepare(`INSERT OR REPLACE INTO holo_vectors (fragment_id, vec) VALUES (?, ?)`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		for id, vec := range records {
+			if _, err := ins.Exec(id, encodeVec(vec)); err != nil {
+				_ = ins.Close()
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		_ = ins.Close()
+	}
+	return tx.Commit()
+}
+
 // SweepHoloOrphans drops holographic records for fragments the graph no longer holds,
 // so a concept pruned by a nightly consolidation (and thus never revisited by the
 // re-encode) leaves no lingering row. Ids never repeat, so a swept record can never be

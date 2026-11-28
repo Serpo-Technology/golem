@@ -132,26 +132,37 @@ func (d *Daemon) growHolographic() {
 	d.threadProps = nil
 	defer func() { d.threadProps = savedThread }()
 
+	// Only concepts with at least holoMinFillers incoming agent/patient links
+	// can ever produce a mappable holographic record; skip walking the rest of
+	// the graph and apply all fresh records + stale deletions in one transaction.
+	candIDs, err := d.store.HoloCandidateIDs(holoMinFillers)
+	if err != nil {
+		fmt.Fprintf(d.out, "holographic error: %v\n", err)
+		return
+	}
+	candSet := make(map[uint64]bool, len(candIDs))
+	for _, id := range candIDs {
+		candSet[id] = true
+	}
+
 	built, totalFillers := 0, 0
 	relCache := map[string]*memory.Fragment{} // relation phrase -> concept, resolved once for the pass
+	records := make(map[uint64][]float32, len(candIDs))
 	for _, c := range concepts {
-		rec, fillers, _ := d.buildHoloRecord(c, relCache)
-		if rec == nil {
-			// Not a mappable frame (or no longer one): keep no stale record for a query to read.
-			d.store.DeleteHolo(c.ID)
+		if !candSet[c.ID] {
 			continue
 		}
-		if err := d.store.SetHolo(c.ID, hvToF32(rec)); err != nil {
-			fmt.Fprintf(d.out, "holographic error: %v\n", err)
-			return
+		rec, fillers, _ := d.buildHoloRecord(c, relCache)
+		if rec == nil {
+			continue
 		}
+		records[c.ID] = hvToF32(rec)
 		built++
 		totalFillers += fillers
 	}
-	// A concept pruned this same night is gone from the concept list above, so its record was never
-	// revisited; sweep those orphans so the table tracks the living graph rather than accreting rows.
-	if err := d.store.SweepHoloOrphans(); err != nil {
+	if err := d.store.ReplaceHoloBatch(records); err != nil {
 		fmt.Fprintf(d.out, "holographic error: %v\n", err)
+		return
 	}
 	if built > 0 {
 		fmt.Fprintf(d.out, "encoded %d holographic record(s) over %d filler(s)\n", built, totalFillers)

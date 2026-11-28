@@ -168,6 +168,8 @@ type abstractionIndex struct {
 	wordsByForm       map[string][]*memory.Fragment
 	namesByWord       map[uint64]map[uint64]float64
 	conceptByTemplate map[string]*memory.Fragment
+	conceptByID       map[uint64]*memory.Fragment
+	absGrounds        map[uint64]map[uint64]float64
 	grounded          map[uint64]bool
 	relationByID      map[uint64]*memory.Fragment
 }
@@ -207,6 +209,8 @@ func (d *Daemon) buildAbstractionIndex() (*abstractionIndex, error) {
 		wordsByForm:       make(map[string][]*memory.Fragment),
 		namesByWord:       make(map[uint64]map[uint64]float64),
 		conceptByTemplate: make(map[string]*memory.Fragment, len(concepts)),
+		conceptByID:       make(map[uint64]*memory.Fragment, len(concepts)),
+		absGrounds:        make(map[uint64]map[uint64]float64),
 		grounded:          make(map[uint64]bool),
 		relationByID:      make(map[uint64]*memory.Fragment),
 	}
@@ -217,12 +221,17 @@ func (d *Daemon) buildAbstractionIndex() (*abstractionIndex, error) {
 		wordIDs = append(wordIDs, w.ID)
 	}
 	conceptIDs := make([]uint64, 0, len(concepts))
+	absIDSet := make(map[uint64]bool)
 	for _, c := range concepts {
 		// ConceptByTemplate keeps the first row a template matches; the first-written
 		// concept has the lower id, so seeding in store order (ascending id) leaves the
 		// same winner when a template is somehow shared.
 		if _, seen := idx.conceptByTemplate[c.Template]; !seen {
 			idx.conceptByTemplate[c.Template] = c
+		}
+		idx.conceptByID[c.ID] = c
+		if _, ok := abstractionLemma(c.Template); ok {
+			absIDSet[c.ID] = true
 		}
 		if c.Category == "relation" {
 			idx.relationByID[c.ID] = c
@@ -243,9 +252,21 @@ func (d *Daemon) buildAbstractionIndex() (*abstractionIndex, error) {
 		}
 		for _, e := range edges {
 			idx.grounded[e.From] = true
+			if rel == memory.RelGrounds && absIDSet[e.From] {
+				idx.noteGrounds(e.From, e.To, e.Weight)
+			}
 		}
 	}
 	return idx, nil
+}
+
+func (idx *abstractionIndex) noteGrounds(from, to uint64, weight float64) {
+	m := idx.absGrounds[from]
+	if m == nil {
+		m = make(map[uint64]float64)
+		idx.absGrounds[from] = m
+	}
+	m[to] = weight
 }
 
 // noteName folds a "names" edge write into the index, so a word processed later reads the
@@ -267,7 +288,43 @@ func (idx *abstractionIndex) noteConcept(c *memory.Fragment) {
 	if _, seen := idx.conceptByTemplate[c.Template]; !seen {
 		idx.conceptByTemplate[c.Template] = c
 	}
+	idx.conceptByID[c.ID] = c
 	idx.grounded[c.ID] = true
+}
+
+// fragmentsByIDsIdx resolves fragment records from the prefetched abstraction
+// index when active, hitting the store only for IDs absent from the index or
+// when the index is off.
+func (d *Daemon) fragmentsByIDsIdx(ids []uint64) ([]*memory.Fragment, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	idx := d.absIdx
+	if idx == nil {
+		return d.store.FragmentsByIDs(ids)
+	}
+	out := make([]*memory.Fragment, 0, len(ids))
+	var miss []uint64
+	seen := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if f, ok := idx.conceptByID[id]; ok {
+			out = append(out, f)
+		} else {
+			miss = append(miss, id)
+		}
+	}
+	if len(miss) > 0 {
+		extra, err := d.store.FragmentsByIDs(miss)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, extra...)
+	}
+	return out, nil
 }
 
 // traceName reports every naming bond written for one word, with the path that wrote it, so a
@@ -437,7 +494,7 @@ func (d *Daemon) growAbstractions() (born int) {
 	// the percept members beside it.
 	abstractMember := map[uint64]bool{}
 	if d.cfg.OstensiveCoreEnabled {
-		if frs, err := d.store.FragmentsByIDs(conceptIDs); err == nil {
+		if frs, err := d.fragmentsByIDsIdx(conceptIDs); err == nil {
 			for _, f := range frs {
 				if _, ok := abstractionLemma(f.Template); ok {
 					abstractMember[f.ID] = true
@@ -446,6 +503,7 @@ func (d *Daemon) growAbstractions() (born int) {
 		}
 	}
 	company := make(map[uint64]map[uint64]bool, len(words))
+	var twinCandidates []*memory.Fragment
 	for _, w := range words {
 		set := make(map[uint64]bool)
 		for _, p := range byWord[w.ID] {
@@ -454,6 +512,9 @@ func (d *Daemon) growAbstractions() (born int) {
 			}
 		}
 		company[w.ID] = set
+		if len(set) >= absRefreshFloor {
+			twinCandidates = append(twinCandidates, w)
+		}
 	}
 	corroboratedBy := func(w *memory.Fragment) (map[uint64]bool, bool) {
 		mine := company[w.ID]
@@ -462,18 +523,11 @@ func (d *Daemon) growAbstractions() (born int) {
 		}
 		union := map[uint64]bool{}
 		found := false
-		for _, other := range words {
+		for _, other := range twinCandidates {
 			if other.ID == w.ID || other.Lang == w.Lang {
 				continue
 			}
 			oc := company[other.ID]
-			// A translation twin of a category is itself a category, naming several
-			// percepts; a basic name names one. Skip a one-percept word, so a member's
-			// own other-tongue name (whose only company is that member) cannot vouch for
-			// it as if it were a category twin.
-			if len(oc) < absRefreshFloor {
-				continue
-			}
 			shared := 0
 			for c := range mine {
 				if oc[c] {
@@ -619,13 +673,21 @@ func (d *Daemon) growAbstractions() (born int) {
 		// or retired ones still drop out.
 		if d.cfg.OstensiveCoreEnabled && c != nil {
 			const standingRungFloor = absPwcFloor * 0.95
-			if edges, err := d.store.LinksFromRel([]uint64{c.ID}, memory.RelGrounds); err == nil && len(edges) > 0 {
-				inCore := make(map[uint64]bool, len(core))
-				for _, cs := range core {
-					inCore[cs.concept] = true
+			inCore := make(map[uint64]bool, len(core))
+			for _, cs := range core {
+				inCore[cs.concept] = true
+			}
+			var candIDs []uint64
+			candWeight := map[uint64]float64{}
+			if idx := d.absIdx; idx != nil {
+				for toID, w := range idx.absGrounds[c.ID] {
+					if toID == c.ID || inCore[toID] || w < standingRungFloor {
+						continue
+					}
+					candIDs = append(candIDs, toID)
+					candWeight[toID] = w
 				}
-				candIDs := make([]uint64, 0, len(edges))
-				candWeight := make(map[uint64]float64, len(edges))
+			} else if edges, err := d.store.LinksFromRel([]uint64{c.ID}, memory.RelGrounds); err == nil {
 				for _, e := range edges {
 					if e.To == c.ID || inCore[e.To] || e.Weight < standingRungFloor {
 						continue
@@ -633,13 +695,13 @@ func (d *Daemon) growAbstractions() (born int) {
 					candIDs = append(candIDs, e.To)
 					candWeight[e.To] = e.Weight
 				}
-				if len(candIDs) > 0 {
-					if frs, err := d.store.FragmentsByIDs(candIDs); err == nil {
-						for _, f := range frs {
-							if _, ok := abstractionLemma(f.Template); ok {
-								abstractMember[f.ID] = true
-								core = append(core, coreShare{concept: f.ID, share: candWeight[f.ID]})
-							}
+			}
+			if len(candIDs) > 0 {
+				if frs, err := d.fragmentsByIDsIdx(candIDs); err == nil {
+					for _, f := range frs {
+						if _, ok := abstractionLemma(f.Template); ok {
+							abstractMember[f.ID] = true
+							core = append(core, coreShare{concept: f.ID, share: candWeight[f.ID]})
 						}
 					}
 				}
@@ -671,17 +733,31 @@ func (d *Daemon) growAbstractions() (born int) {
 					kept = append(kept, cs)
 					continue
 				}
-				sub, err := d.store.LinksFromRel([]uint64{cs.concept}, memory.RelGrounds)
-				if err != nil || len(sub) == 0 {
-					continue // grounds nothing, so there is no extension to place
-				}
-				covered := 0
-				for _, e := range sub {
-					if held[e.To] {
-						covered++
+				var total, covered int
+				if idx := d.absIdx; idx != nil {
+					sub := idx.absGrounds[cs.concept]
+					total = len(sub)
+					for toID := range sub {
+						if held[toID] {
+							covered++
+						}
+					}
+				} else {
+					sub, err := d.store.LinksFromRel([]uint64{cs.concept}, memory.RelGrounds)
+					if err != nil {
+						continue
+					}
+					total = len(sub)
+					for _, e := range sub {
+						if held[e.To] {
+							covered++
+						}
 					}
 				}
-				if float64(covered) >= kindLadderOverlap*float64(len(sub)) {
+				if total == 0 {
+					continue // grounds nothing, so there is no extension to place
+				}
+				if float64(covered) >= kindLadderOverlap*float64(total) {
 					kept = append(kept, cs)
 				}
 			}
@@ -817,17 +893,19 @@ func (d *Daemon) growAbstractions() (born int) {
 		// the brain answered "what is a pigeon" with "a toronto" and "is a pigeon a bird"
 		// with "a barcelona is a bird". Its abstraction IS its referent, so it is bound.
 		if target != 0 && d.cfg.BoundWordIsNotRehomedEnabled && c != nil && c.ID != target {
-			if edges, err := d.store.LinksFromRel([]uint64{w.ID}, memory.RelNames); err == nil {
-				bound := false
+			bound := false
+			if idx := d.absIdx; idx != nil {
+				bound = idx.namesByWord[w.ID][c.ID] >= namesWriteFloor
+			} else if edges, err := d.store.LinksFromRel([]uint64{w.ID}, memory.RelNames); err == nil {
 				for _, e := range edges {
 					if e.To == c.ID && e.Weight >= namesWriteFloor {
 						bound = true
 						break
 					}
 				}
-				if bound {
-					continue
-				}
+			}
+			if bound {
+				continue
 			}
 		}
 		// Cross-tongue reuse binds an unbound second-tongue word ("kurt") to a percept
@@ -923,14 +1001,16 @@ func (d *Daemon) growAbstractions() (born int) {
 		// whose word-side share is a fraction of the floor, is not written at the
 		// noise level and pruned before the next refresh can reground it; a normal
 		// member already sits above the floor and keeps its share.
+		// Batch all grounding, declined-rung, and own-abstraction writes for this
+		// word into one SQLite transaction so later words still see the committed
+		// state without paying a transaction commit per member edge.
+		wordEdges := make([]memory.LinkEdge, 0, len(core)+1)
 		for _, cs := range core {
 			gw := cs.share
 			if gw < absPwcFloor {
 				gw = absPwcFloor
 			}
-			if err := d.store.SetLinkRel(c.ID, cs.concept, memory.RelGrounds, gw); err != nil {
-				fmt.Fprintf(d.out, "abstraction grounding error: %v\n", err)
-			}
+			wordEdges = append(wordEdges, memory.LinkEdge{From: c.ID, To: cs.concept, Rel: memory.RelGrounds, Weight: gw})
 		}
 		// Turning a rung down has to cost it something. The coverage test above decides
 		// which classes still belong inside this one, but a rung it refuses is only left
@@ -965,24 +1045,32 @@ func (d *Daemon) growAbstractions() (born int) {
 					declined[e.To] = e.Weight
 					ids = append(ids, e.To)
 				}
-				if frs, err := d.store.FragmentsByIDs(ids); err == nil && len(ids) > 0 {
+				if frs, err := d.fragmentsByIDsIdx(ids); err == nil && len(ids) > 0 {
 					for _, f := range frs {
 						if _, ok := abstractionLemma(f.Template); !ok {
 							continue
 						}
-						if err := d.store.SetLinkRel(c.ID, f.ID, memory.RelGrounds,
-							declined[f.ID]*absDeclinedKeep); err != nil {
-							fmt.Fprintf(d.out, "declined rung error: %v\n", err)
-						}
+						wordEdges = append(wordEdges, memory.LinkEdge{
+							From: c.ID, To: f.ID, Rel: memory.RelGrounds,
+							Weight: declined[f.ID] * absDeclinedKeep,
+						})
 					}
 				}
 			}
 		}
 		d.traceName("own-abstraction", w.ID, c.ID, absNameWeight)
-		if err := d.store.SetLinkRel(w.ID, c.ID, memory.RelNames, absNameWeight); err != nil {
-			fmt.Fprintf(d.out, "abstraction naming error: %v\n", err)
+		wordEdges = append(wordEdges, memory.LinkEdge{From: w.ID, To: c.ID, Rel: memory.RelNames, Weight: absNameWeight})
+		if err := d.store.SetLinkRelBatch(wordEdges); err != nil {
+			fmt.Fprintf(d.out, "abstraction link batch error: %v\n", err)
 		} else if d.absIdx != nil {
-			d.absIdx.noteName(w.ID, c.ID, absNameWeight)
+			for _, e := range wordEdges {
+				switch e.Rel {
+				case memory.RelNames:
+					d.absIdx.noteName(e.From, e.To, e.Weight)
+				case memory.RelGrounds:
+					d.absIdx.noteGrounds(e.From, e.To, e.Weight)
+				}
+			}
 		}
 		// The percept the abstraction leans on most is its bridge across tongues:
 		// the other words that name that percept name the generalization too, so a
@@ -1024,7 +1112,7 @@ func (d *Daemon) growAbstractions() (born int) {
 // altogether, so a caption names the species and leaves the class to the kind above it. Abstractions and relations in the core are passed
 // over: only a sensory percept's caption carries a basic-level head.
 func (d *Daemon) headsCorePercept(word string, coreIDs []uint64) bool {
-	frags, err := d.store.FragmentsByIDs(coreIDs)
+	frags, err := d.fragmentsByIDsIdx(coreIDs)
 	if err != nil {
 		return false
 	}
@@ -1054,7 +1142,7 @@ func (d *Daemon) headsCorePercept(word string, coreIDs []uint64) bool {
 // (several, the class it spans), so the abstraction pass can bind the one and
 // abstract the other.
 func (d *Daemon) headNamedPercepts(coreIDs []uint64) []uint64 {
-	frags, err := d.store.FragmentsByIDs(coreIDs)
+	frags, err := d.fragmentsByIDsIdx(coreIDs)
 	if err != nil {
 		return nil
 	}
@@ -1114,6 +1202,26 @@ func (d *Daemon) ostensiveReferent(word uint64, named []uint64, ost map[uint64]f
 // percept it was shown. It reads the standing names edges, not the night's
 // company, so a word whose own-percept company has thinned still counts.
 func (d *Daemon) namesOwnPercept(word *memory.Fragment, target uint64) bool {
+	if idx := d.absIdx; idx != nil {
+		for toID, w := range idx.namesByWord[word.ID] {
+			if toID == target || d.isPerceptless(toID) {
+				continue
+			}
+			if d.cfg.BoundWordIsNotRehomedEnabled {
+				if d.headsCorePercept(word.Content, []uint64{toID}) {
+					return true
+				}
+				continue
+			}
+			if w < namesWriteFloor {
+				continue
+			}
+			if d.headsCorePercept(word.Content, []uint64{toID}) {
+				return true
+			}
+		}
+		return false
+	}
 	edges, err := d.store.LinksFromRel([]uint64{word.ID}, memory.RelNames)
 	if err != nil {
 		return false
@@ -1201,7 +1309,7 @@ func (d *Daemon) wordNamesConceptInLang(form, lang string, conceptID uint64) boo
 // its caption naming it in lang. Used to keep cross-tongue reuse scoped to tongues
 // that do not already own a basic-level name on the percept.
 func (d *Daemon) hasHeadNameInLang(conceptID uint64, lang string) bool {
-	frags, err := d.store.FragmentsByIDs([]uint64{conceptID})
+	frags, err := d.fragmentsByIDsIdx([]uint64{conceptID})
 	if err != nil || len(frags) != 1 {
 		return false
 	}

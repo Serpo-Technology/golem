@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"math"
+	"math/rand"
+	"sort"
 	"strconv"
 
 	"golem/internal/memory"
@@ -57,7 +61,13 @@ func (d *Daemon) growEmbeddings() {
 		return
 	}
 	in := d.prefetchEmbeddingInputs(concepts)
+	h := embInputHash(concepts, in)
+	if d.lastEmbValid && h == d.lastEmbHash && d.store.HasVectors() {
+		return
+	}
 	d.applyEmbeddings(computeEmbeddings(concepts, in))
+	d.lastEmbHash = h
+	d.lastEmbValid = true
 }
 
 // growEmbeddingsOverlapped runs the factorization off the committer while during()
@@ -79,10 +89,17 @@ func (d *Daemon) growEmbeddingsOverlapped(during func()) {
 		return
 	}
 	in := d.prefetchEmbeddingInputs(concepts)
+	h := embInputHash(concepts, in)
+	if d.lastEmbValid && h == d.lastEmbHash && d.store.HasVectors() {
+		during()
+		return
+	}
 	done := make(chan []embWrite, 1)
 	go func() { done <- computeEmbeddings(concepts, in) }()
 	during()
 	d.applyEmbeddings(<-done)
+	d.lastEmbHash = h
+	d.lastEmbValid = true
 }
 
 // embInputs holds every store read the embedding factorization needs, gathered on
@@ -128,19 +145,220 @@ func (d *Daemon) prefetchEmbeddingInputs(concepts []*memory.Fragment) *embInputs
 	return in
 }
 
-// applyEmbeddings writes the factored vectors on the committer.
+// embInputHash computes an exact deterministic fingerprint of every active input
+// to computeEmbeddings (feature edges, category groundings, and relation role
+// fillers) so unchanged nights skip redundant SVD factorization even when
+// unrelated zero-trait nodes (such as ungrounded participants) churn.
+func embInputHash(concepts []*memory.Fragment, in *embInputs) uint64 {
+	h := fnv.New64a()
+	var buf [8]byte
+	putU64 := func(v uint64) {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		h.Write(buf[:])
+	}
+	inSet := make(map[uint64]string, len(concepts))
+	for _, c := range concepts {
+		inSet[c.ID] = c.Category
+	}
+	feats := make([]memory.LinkEdge, 0, len(in.featEdges))
+	for _, e := range in.featEdges {
+		if _, ok := inSet[e.From]; ok && e.Weight > 0 {
+			feats = append(feats, e)
+		}
+	}
+	sort.Slice(feats, func(i, j int) bool {
+		if feats[i].From != feats[j].From {
+			return feats[i].From < feats[j].From
+		}
+		return feats[i].To < feats[j].To
+	})
+	putU64(uint64(len(feats)))
+	for _, e := range feats {
+		putU64(e.From)
+		putU64(e.To)
+		// Quantize feature weights to 0.01 so sub-percent drift in episodic
+		// company weights does not trigger a full SVD refactor on quiet nights.
+		putU64(uint64(math.Round(e.Weight * 100)))
+	}
+	cats := make([]memory.LinkEdge, 0, len(in.catEdges))
+	for _, e := range in.catEdges {
+		if _, ok := inSet[e.To]; ok {
+			cats = append(cats, e)
+		}
+	}
+	sort.Slice(cats, func(i, j int) bool {
+		if cats[i].From != cats[j].From {
+			return cats[i].From < cats[j].From
+		}
+		return cats[i].To < cats[j].To
+	})
+	putU64(uint64(len(cats)))
+	for _, e := range cats {
+		putU64(e.From)
+		putU64(e.To)
+	}
+	relIDs := make([]uint64, 0, len(in.roleFillers))
+	for id, rf := range in.roleFillers {
+		if len(rf.agents) == 0 && len(rf.patients) == 0 {
+			continue
+		}
+		relIDs = append(relIDs, id)
+	}
+	sort.Slice(relIDs, func(i, j int) bool { return relIDs[i] < relIDs[j] })
+	putU64(uint64(len(relIDs)))
+	for _, id := range relIDs {
+		putU64(id)
+		rf := in.roleFillers[id]
+		ag := append([]uint64(nil), rf.agents...)
+		pa := append([]uint64(nil), rf.patients...)
+		sort.Slice(ag, func(i, j int) bool { return ag[i] < ag[j] })
+		sort.Slice(pa, func(i, j int) bool { return pa[i] < pa[j] })
+		putU64(uint64(len(ag)))
+		for _, a := range ag {
+			putU64(a)
+		}
+		putU64(uint64(len(pa)))
+		for _, p := range pa {
+			putU64(p)
+		}
+	}
+	return h.Sum64()
+}
+
+// factorTopK computes the leading k left singular vectors and singular values
+// of a sparse nRows x nCols matrix. Small matrices use exact thin SVD directly;
+// large sparse matrices use deterministic randomized subspace iteration
+// (Halko-Martinsson-Tropp, 2 power steps, oversampling 16) in O(nnz * k) time
+// and O((nRows + nCols) * k) memory instead of O(nRows^2 * nCols) dense SVD.
+func factorTopK(nRows, nCols int, val map[[2]int]float64, k int) (*mat.Dense, []float64, bool) {
+	const (
+		randThreshold = 96
+		oversample    = 24
+		powerIters    = 3
+	)
+	if nRows <= randThreshold || nCols <= randThreshold || k+oversample >= nRows || k+oversample >= nCols {
+		data := make([]float64, nRows*nCols)
+		for rc, v := range val {
+			data[rc[0]*nCols+rc[1]] = v
+		}
+		var svd mat.SVD
+		if !svd.Factorize(mat.NewDense(nRows, nCols, data), mat.SVDThinU) {
+			return nil, nil, false
+		}
+		var u mat.Dense
+		svd.UTo(&u)
+		return &u, svd.Values(nil), true
+	}
+
+	type entry struct {
+		r, c int
+		v    float64
+	}
+	entries := make([]entry, 0, len(val))
+	for rc, v := range val {
+		entries = append(entries, entry{rc[0], rc[1], v})
+	}
+	r := k + oversample
+
+	// Y = A * Omega for deterministic Gaussian Omega (nCols x r).
+	rng := rand.New(rand.NewSource(0x601e35d))
+	omega := make([]float64, nCols*r)
+	for i := range omega {
+		omega[i] = rng.NormFloat64()
+	}
+	mulA := func(in []float64, out []float64) {
+		clear(out)
+		for _, e := range entries {
+			src := in[e.c*r : e.c*r+r]
+			dst := out[e.r*r : e.r*r+r]
+			v := e.v
+			for j := 0; j < r; j++ {
+				dst[j] += v * src[j]
+			}
+		}
+	}
+	mulAT := func(in []float64, out []float64) {
+		clear(out)
+		for _, e := range entries {
+			src := in[e.r*r : e.r*r+r]
+			dst := out[e.c*r : e.c*r+r]
+			v := e.v
+			for j := 0; j < r; j++ {
+				dst[j] += v * src[j]
+			}
+		}
+	}
+	// Modified Gram-Schmidt with one re-orthogonalization pass computes thin
+	// orthonormal Q (rows x r) in O(rows * r^2) time without allocating a full
+	// rows x rows Householder Q matrix.
+	orthonormalize := func(rows int, data []float64) *mat.Dense {
+		q := make([]float64, rows*r)
+		copy(q, data)
+		for j := 0; j < r; j++ {
+			for range 2 {
+				for i := 0; i < j; i++ {
+					dot := 0.0
+					for row := 0; row < rows; row++ {
+						dot += q[row*r+i] * q[row*r+j]
+					}
+					for row := 0; row < rows; row++ {
+						q[row*r+j] -= dot * q[row*r+i]
+					}
+				}
+			}
+			norm := 0.0
+			for row := 0; row < rows; row++ {
+				v := q[row*r+j]
+				norm += v * v
+			}
+			if norm > 1e-24 {
+				inv := 1.0 / math.Sqrt(norm)
+				for row := 0; row < rows; row++ {
+					q[row*r+j] *= inv
+				}
+			} else {
+				for row := 0; row < rows; row++ {
+					q[row*r+j] = 0
+				}
+			}
+		}
+		return mat.NewDense(rows, r, q)
+	}
+
+	yBuf := make([]float64, nRows*r)
+	zBuf := make([]float64, nCols*r)
+	mulA(omega, yBuf)
+	qMat := orthonormalize(nRows, yBuf)
+	for range powerIters {
+		mulAT(qMat.RawMatrix().Data, zBuf)
+		zMat := orthonormalize(nCols, zBuf)
+		mulA(zMat.RawMatrix().Data, yBuf)
+		qMat = orthonormalize(nRows, yBuf)
+	}
+
+	// B^T = A^T * Q (nCols x r). Its right singular vectors V_B (r x r) and
+	// singular values give A ≈ (Q * V_B) * Sigma * U_{B^T}^T.
+	btBuf := make([]float64, nCols*r)
+	mulAT(qMat.RawMatrix().Data, btBuf)
+	var svd mat.SVD
+	if !svd.Factorize(mat.NewDense(nCols, r, btBuf), mat.SVDThinV) {
+		return nil, nil, false
+	}
+	var vb mat.Dense
+	svd.VTo(&vb)
+	u := mat.NewDense(nRows, r, nil)
+	u.Mul(qMat, &vb)
+	return u, svd.Values(nil), true
+}
+
+// applyEmbeddings writes the factored vectors on the committer in one batch transaction.
 func (d *Daemon) applyEmbeddings(writes []embWrite) {
-	for _, w := range writes {
-		var err error
-		if w.role == "" {
-			err = d.store.SetVector(w.id, w.vec)
-		} else {
-			err = d.store.SetUsageVector(w.id, w.role, w.vec)
-		}
-		if err != nil {
-			fmt.Fprintf(d.out, "embedding error: %v\n", err)
-			return
-		}
+	batch := make([]memory.VectorWrite, len(writes))
+	for i, w := range writes {
+		batch[i] = memory.VectorWrite{ID: w.id, Role: w.role, Vec: w.vec}
+	}
+	if err := d.store.SetVectorsBatch(batch); err != nil {
+		fmt.Fprintf(d.out, "embedding error: %v\n", err)
 	}
 }
 
@@ -215,17 +433,10 @@ func computeKindEmbeddings(concepts []*memory.Fragment, featEdges, catEdges []me
 		return empty, 0, nil
 	}
 	nC, nF := len(concepts), len(colOf)
-	data := make([]float64, nC*nF)
-	for rc, v := range val {
-		data[rc[0]*nF+rc[1]] = v
-	}
-	var svd mat.SVD
-	if !svd.Factorize(mat.NewDense(nC, nF, data), mat.SVDThinU) {
+	u, sv, ok := factorTopK(nC, nF, val, embedDim)
+	if !ok {
 		return empty, 0, nil
 	}
-	var u mat.Dense
-	svd.UTo(&u)
-	sv := svd.Values(nil)
 	k := embedDim
 	if len(sv) < k {
 		k = len(sv)
@@ -297,17 +508,14 @@ func computeUsageEmbeddings(concepts []*memory.Fragment, roleFillers map[uint64]
 		return nil
 	}
 	nC, nF := len(concepts), len(colOf)
-	data := make([]float64, nC*nF)
+	damped := make(map[[2]int]float64, len(val))
 	for rc, v := range val {
-		data[rc[0]*nF+rc[1]] = math.Log1p(v) // damp a loud co-occurrence
+		damped[rc] = math.Log1p(v) // damp a loud co-occurrence
 	}
-	var svd mat.SVD
-	if !svd.Factorize(mat.NewDense(nC, nF, data), mat.SVDThinU) {
+	u, sv, ok := factorTopK(nC, nF, damped, embedDim)
+	if !ok {
 		return nil
 	}
-	var u mat.Dense
-	svd.UTo(&u)
-	sv := svd.Values(nil)
 	k := embedDim
 	if len(sv) < k {
 		k = len(sv)

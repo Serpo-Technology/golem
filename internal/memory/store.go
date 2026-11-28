@@ -297,6 +297,13 @@ const (
 	assocCap        = 5000
 )
 
+// sqlExecer abstracts *sql.DB and *sql.Tx so consolidation statements can run
+// inside a single transaction without duplicating SQL.
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 // Sleep mirrors Hippocampus.Sleep in SQL: decay every weight (slower for
 // sharper memories), prune what has faded, and drop links whose endpoints
 // are gone. The decay law here and the one in memory.go must stay
@@ -306,24 +313,44 @@ const (
 // concepts are semantic memory: they die by disconnection instead, once
 // every edge that justified them has faded away.
 func (s *Store) Sleep(decay, floor float64) (int, error) {
-	return s.sleep(decay, floor, false)
-}
-
-// SleepConsolidated runs one consolidation night for a living daemon: it first
-// replays settled semantic anchors (entrenched concept prototypes and active
-// proposition moments), then applies nightly decay while sparing settled
-// semantic relation and told-is-a links so early domains do not hollow out as
-// daily experience moves on. Transient episodic fragments, sub-conscious
-// ambient traces, and retracted propositions still decay and prune as before.
-func (s *Store) SleepConsolidated(decay, floor, groundsWeight, protoFloor float64) (int, error) {
-	if _, err := s.ReplaySemanticCore(groundsWeight, protoFloor); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return 0, err
 	}
-	return s.sleep(decay, floor, true)
+	pruned, err := s.sleepTx(tx, decay, floor, false)
+	if err != nil {
+		_ = tx.Rollback()
+		return pruned, err
+	}
+	return pruned, tx.Commit()
 }
 
-func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
-	if _, err := s.db.Exec(
+// SleepConsolidated runs one consolidation night for a living daemon inside a
+// single transaction: it first replays settled semantic anchors (entrenched
+// concept prototypes and active proposition moments), then applies nightly
+// decay while sparing settled semantic relation and told-is-a links so early
+// domains do not hollow out as daily experience moves on. Transient episodic
+// fragments, sub-conscious ambient traces, and retracted propositions still
+// decay and prune as before.
+func (s *Store) SleepConsolidated(decay, floor, groundsWeight, protoFloor float64) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := replaySemanticCoreTx(tx, groundsWeight, protoFloor); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	pruned, err := s.sleepTx(tx, decay, floor, true)
+	if err != nil {
+		_ = tx.Rollback()
+		return pruned, err
+	}
+	return pruned, tx.Commit()
+}
+
+func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) (int, error) {
+	if _, err := ex.Exec(
 		`UPDATE fragments SET weight = weight * (1.0 - ? / (1.0 + surprise))
 		 WHERE kind = ?`, decay, KindEpisodic); err != nil {
 		return 0, err
@@ -334,12 +361,12 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 	// part of a mixed prototype is conserved because it carries no submass. Rows with no
 	// submass (every conscious fragment, every fragment in a brain grown before this) are
 	// untouched, so conscious genesis and existing brains stay byte-identical.
-	if _, err := s.db.Exec(
+	if _, err := ex.Exec(
 		`UPDATE fragments SET mass = mass - submass * ?, submass = submass * (1.0 - ?)
 		 WHERE submass > 0 AND kind = ?`, subMassDecay, subMassDecay, KindEpisodic); err != nil {
 		return 0, err
 	}
-	res, err := s.db.Exec(`DELETE FROM fragments WHERE weight <= ? AND kind = ?`, floor, KindEpisodic)
+	res, err := ex.Exec(`DELETE FROM fragments WHERE weight <= ? AND kind = ?`, floor, KindEpisodic)
 	if err != nil {
 		return 0, err
 	}
@@ -389,7 +416,7 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 			AND to_id IN (SELECT from_id FROM links WHERE rel IN (?, ?)))`
 		args = append(args, RelGrounds, KindConcept, RelScale, RelAgent, RelPatient)
 	}
-	if _, err := s.db.Exec(`UPDATE links SET weight = weight * ?
+	if _, err := ex.Exec(`UPDATE links SET weight = weight * ?
 		WHERE `+holes+`
 		AND to_id NOT IN (SELECT id FROM fragments WHERE category IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant'))
 		AND to_id   NOT IN (SELECT id FROM fragments WHERE kind = ?)
@@ -398,7 +425,7 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 		return int(pruned), err
 	}
 	dropOrphanLinks := func() error {
-		_, err := s.db.Exec(`DELETE FROM links
+		_, err := ex.Exec(`DELETE FROM links
 			WHERE weight <= ?
 			   OR from_id NOT IN (SELECT id FROM fragments)
 			   OR to_id   NOT IN (SELECT id FROM fragments)`, linkFloor)
@@ -417,7 +444,7 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 	// likewise a real instance of the ordering on its scale, so a moment grounding a scale
 	// dimension (the target of a pole's scale edge) is spared the same way the relation is,
 	// or every told comparison would disconnect from its scale on the first night.
-	if _, err := s.db.Exec(`DELETE FROM links WHERE rel = ?
+	if _, err := ex.Exec(`DELETE FROM links WHERE rel = ?
 		AND to_id IN (SELECT id FROM fragments WHERE channel IN (?, ?))
 		AND from_id NOT IN (SELECT id FROM fragments WHERE category = ?)
 		AND from_id NOT IN (SELECT to_id FROM links WHERE rel = ?)`,
@@ -429,10 +456,13 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 	// stands for nothing. An abstract word names no percept but is held by the
 	// company it keeps, so a concept that fills a role survives with no grounding.
 	// What stands for nothing fades, and the edges that pointed at it follow.
-	if _, err := s.db.Exec(`DELETE FROM fragments WHERE kind = ?
+	semPruned := int64(0)
+	if r, err := ex.Exec(`DELETE FROM fragments WHERE kind = ?
 		AND id NOT IN (SELECT from_id FROM links)
 		AND id NOT IN (SELECT to_id FROM links)`, KindWord); err != nil {
 		return int(pruned), err
+	} else if n, err := r.RowsAffected(); err == nil {
+		semPruned += n
 	}
 	// Grammar scaffolding (an argument-structure construction, a declarative phrase rule or
 	// lexical form, a grammatical class) is the grammar living in the graph rather than a
@@ -443,7 +473,7 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 	// the edge itself is spared the fade: the rung has to outlive the grounding that
 	// justified it, and this prune would otherwise take the superordinate a member still
 	// reaches through.
-	if _, err := s.db.Exec(`DELETE FROM fragments WHERE kind = ?
+	if r, err := ex.Exec(`DELETE FROM fragments WHERE kind = ?
 		AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant')
 		AND id NOT IN (SELECT from_id FROM links WHERE rel = ?)
 			AND id NOT IN (SELECT to_id FROM links WHERE rel = ? OR rel = ?)
@@ -452,22 +482,28 @@ func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 			AND id NOT IN (SELECT to_id FROM links WHERE rel = ?)`,
 		KindConcept, RelGrounds, RelAgent, RelPatient, RelToldIsA, RelKindOf); err != nil {
 		return int(pruned), err
+	} else if n, err := r.RowsAffected(); err == nil {
+		semPruned += n
 	}
 	// A feature no concept carries describes nothing; it follows its
 	// last bearer out of the graph.
-	if _, err := s.db.Exec(`DELETE FROM fragments WHERE kind = ?
+	if r, err := ex.Exec(`DELETE FROM fragments WHERE kind = ?
 		AND id NOT IN (SELECT to_id FROM links WHERE rel = ?)`, KindFeature, RelFeature); err != nil {
 		return int(pruned), err
+	} else if n, err := r.RowsAffected(); err == nil {
+		semPruned += n
 	}
-	if err := dropOrphanLinks(); err != nil {
-		return int(pruned), err
+	if semPruned > 0 {
+		if err := dropOrphanLinks(); err != nil {
+			return int(pruned), err
+		}
 	}
 	var assocRows int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM assoc`).Scan(&assocRows); err == nil && assocRows > assocCap {
-		s.db.Exec(`DELETE FROM assoc WHERE count <= 1`)
+	if err := ex.QueryRow(`SELECT COUNT(*) FROM assoc`).Scan(&assocRows); err == nil && assocRows > assocCap {
+		ex.Exec(`DELETE FROM assoc WHERE count <= 1`)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM succ`).Scan(&assocRows); err == nil && assocRows > assocCap {
-		s.db.Exec(`DELETE FROM succ WHERE count <= 1`)
+	if err := ex.QueryRow(`SELECT COUNT(*) FROM succ`).Scan(&assocRows); err == nil && assocRows > assocCap {
+		ex.Exec(`DELETE FROM succ WHERE count <= 1`)
 	}
 	return int(pruned), nil
 }
@@ -675,17 +711,65 @@ func (s *Store) SetInfo(id uint64, info float64) error {
 	return err
 }
 
+// SetInfoBatch updates the cached information score for many concepts in one
+// transaction, skipping rows whose stored score already matches.
+func (s *Store) SetInfoBatch(infos map[uint64]float64) error {
+	if len(infos) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`UPDATE fragments SET surprise = ? WHERE id = ? AND surprise <> ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for id, info := range infos {
+		if _, err := stmt.Exec(info, id, info); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	return tx.Commit()
+}
+
 // Refresh is retrieval practice: recalled memories get their weight
 // restored, so what gets used survives consolidation. The hot tier calls
 // it for its own hits, so practice reaches the archive no matter which
 // tier answered.
 func (s *Store) Refresh(ids []uint64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[uint64]bool, len(ids))
+	uniq := make([]uint64, 0, len(ids))
 	for _, id := range ids {
-		if _, err := s.db.Exec(`UPDATE fragments SET weight = 1.0 WHERE id = ?`, id); err != nil {
+		if !seen[id] {
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, batch := range chunkIDs(uniq) {
+		marks := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			marks[i] = "?"
+			args[i] = id
+		}
+		if _, err := tx.Exec(`UPDATE fragments SET weight = 1.0 WHERE weight < 1.0 AND id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+			_ = tx.Rollback()
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // RecallByStress returns the moment with the highest noradrenaline at

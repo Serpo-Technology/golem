@@ -141,11 +141,15 @@ func (s *Store) Reground(weight float64) (int, error) {
 // episodes, sub-conscious ambient traces (submass > 0), and retracted
 // propositions (whose role edges were removed) are untouched and still decay.
 func (s *Store) ReplaySemanticCore(groundsWeight, protoFloor float64) (int, error) {
+	return replaySemanticCoreTx(s.db, groundsWeight, protoFloor)
+}
+
+func replaySemanticCoreTx(ex sqlExecer, groundsWeight, protoFloor float64) (int, error) {
 	total := int64(0)
 	// Refresh conscious sensory prototypes currently grounded by a concept so
 	// an earned percept prototype does not fade under the prune floor while
 	// daily experience moves to other domains.
-	res, err := s.db.Exec(`UPDATE fragments
+	res, err := ex.Exec(`UPDATE fragments
 		SET weight = ?
 		WHERE kind = ?
 		  AND weight < ?
@@ -169,7 +173,7 @@ func (s *Store) ReplaySemanticCore(groundsWeight, protoFloor float64) (int, erro
 	// Keep sensory concept-to-prototype grounds edges at or above groundsWeight
 	// so a living concept does not lose its only grounding edge during Sleep and
 	// die before Reground can re-attach it.
-	if _, err := s.db.Exec(`UPDATE links
+	if _, err := ex.Exec(`UPDATE links
 		SET weight = ?
 		WHERE rel = ?
 		  AND weight < ?
@@ -190,7 +194,7 @@ func (s *Store) ReplaySemanticCore(groundsWeight, protoFloor float64) (int, erro
 	// Refresh episodic moments that anchor a live proposition (a relation or
 	// scale dimension grounding a moment that still carries agent/patient roles).
 	// Retracted propositions have their role edges dropped and are left to fade.
-	res, err = s.db.Exec(`UPDATE fragments
+	res, err = ex.Exec(`UPDATE fragments
 		SET weight = ?
 		WHERE kind = ?
 		  AND weight < ?

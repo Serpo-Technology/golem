@@ -171,6 +171,11 @@ type Daemon struct {
 	// absIdxOff runs the abstraction pass on the store directly, without the prefetched
 	// index, so a test can assert the two paths reach byte-identical results.
 	absIdxOff bool
+	// lastEmbHash caches the FNV-64a fingerprint of the last embedding input
+	// matrix factored by this daemon so quiet nights with unchanged traits skip
+	// redundant SVD recomputation and vector rewrites.
+	lastEmbHash  uint64
+	lastEmbValid bool
 	// episodes tracks, per sub-conscious channel, when each template was last seen,
 	// so a percept repeated within one episode is de-duplicated instead of crediting
 	// genesis mass by sheer volume. Touched only for Subconscious channels.
@@ -2332,6 +2337,8 @@ func (d *Daemon) readyToSleep() bool {
 		time.Since(d.lastSleep) >= d.cfg.SleepInterval()
 }
 
+var sleepProf = os.Getenv("GOLEM_SLEEP_PROF") != ""
+
 // sleepCycle is one consolidation night: replay the day to weave
 // cross-channel links and order, decay and prune in the store, merge
 // recurring shapes into prototypes, distil prototypes into concepts and
@@ -2339,32 +2346,53 @@ func (d *Daemon) readyToSleep() bool {
 // pressure. The counts come back so the consolidate act can judge its
 // own fruit.
 func (d *Daemon) sleepCycle() (pruned, merged, born int) {
+	profStart := time.Now()
+	var profMarks []string
+	mark := func(name string, t0 time.Time) {
+		if sleepProf {
+			profMarks = append(profMarks, fmt.Sprintf("%s=%dms", name, time.Since(t0).Milliseconds()))
+		}
+	}
 	// A night restores the compute faculty's run budget and lets it wonder
 	// afresh, the two-process counterpart of the adenosine its runs charged;
 	// a passed conjecture re-drawn across wakes is what entrenches into the
 	// belief store.
 	d.computeRuns = 0
 	d.triedConjectures = nil
+	t0 := time.Now()
 	_, woven := d.replay(d.lastSleep)
+	mark("replay", t0)
+	t0 = time.Now()
 	pruned, err := d.store.SleepConsolidated(d.cfg.NightlyDecay, d.cfg.PruneFloor, groundsWeight, replayFloor)
+	mark("sleep", t0)
 	if err != nil {
 		fmt.Fprintf(d.out, "sleep error: %v\n", err)
 		return 0, 0, 0
 	}
+	t0 = time.Now()
 	merged, err = d.store.MergeDuplicates()
+	mark("merge", t0)
 	if err != nil {
 		fmt.Fprintf(d.out, "merge error: %v\n", err)
 	}
+	t0 = time.Now()
 	born, named := d.growConcepts()
+	mark("concepts", t0)
 	// Words whose company is a stable cloud rather than one shape
 	// distil into abstractions grounded in their constellations.
+	t0 = time.Now()
 	born += d.growAbstractions()
+	mark("abs", t0)
 	// A kind whose members mostly fall under a broader category is-a that category: the
 	// ladder is derived here, cores freshest, and read by the hedged is-a branch alone.
+	t0 = time.Now()
 	d.growKindLadder()
+	mark("ladder", t0)
 	// Each concept's sparse signature rewrites from its current
 	// grounding, so resemblance stays current and auditable.
+	t0 = time.Now()
 	d.growFeatures()
+	mark("features", t0)
 	// The embedder learns each concept's place in a continuous space from its own
 	// feature company, so the resemblance walk gains geometric neighbours; its
 	// factorization is the nap's heaviest compute and runs off the committer while the
@@ -2373,21 +2401,29 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	// the shape of one concept's roles carried onto another's. The records read none of
 	// the embedding vectors, so the two proceed at once; the vectors are applied on the
 	// committer afterward, before any later pass reads resemblance.
+	t0 = time.Now()
 	d.growEmbeddingsOverlapped(d.growHolographic)
+	mark("embed+holo", t0)
 	// A source's trust follows its record: a claim GOLEM has since grounded otherwise
 	// counts against it, an unchallenged night restores a little, so a voice earns or
 	// loses standing by how its tellings hold up rather than by decree alone.
+	t0 = time.Now()
 	d.growSourceTrust()
+	mark("trust", t0)
 	// The experiment organ reads its own record the same way: rules that
 	// betrayed or kept faith argue for retuning the confidence they are held
 	// at, and the review may form one proposal for the idle mind to build.
 	d.reviewExperimentTuning()
 	// A relation told often enough, its slots filled by varied concepts,
 	// induces an argument-structure construction grown from that usage.
+	t0 = time.Now()
 	born += d.growConstructions()
+	mark("cxn", t0)
 	// Usage and seed settle their nightly contest, and the working
 	// grammar recompiles from the surviving weights.
+	t0 = time.Now()
 	d.grammarCompetition()
+	mark("grammar", t0)
 	// Consolidation rewrote weights, pruned, and merged underneath any
 	// cached copy; the working set rebuilds from what the morning uses.
 	d.hot.Clear()
@@ -2401,10 +2437,14 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	// taught: GOLEM draws the guesses the day's concepts imply but nobody asked, held in mind for
 	// the coming day to volunteer, use, and (if they recur) remember. Held, never asserted, so the
 	// idle reasoning stays honest.
+	t0 = time.Now()
 	reasonedOver, drewFresh, workedOut := d.consolidateReasoning()
+	mark("reason", t0)
 	// Drop any remembered conclusion the day's retractions or merges have unseated, so the derived
 	// ledger stays a pure function of the settled graph.
+	t0 = time.Now()
 	d.reverifyDerived()
+	mark("reverify", t0)
 	d.topic = 0
 	d.lastDrewTopic = 0
 	d.lastRole = nil
@@ -2423,9 +2463,14 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	// re-establish the trio so the cached ids point at live concepts for the new
 	// day. One spoken of in a stored fact kept its grounding and its id with it.
 	d.ensureParticipants()
+	t0 = time.Now()
 	d.flushModels()
 	if err := d.store.Checkpoint(); err != nil {
 		fmt.Fprintf(d.out, "checkpoint error: %v\n", err)
+	}
+	mark("flush+ckpt", t0)
+	if sleepProf {
+		fmt.Fprintf(d.out, "SLEEPPROF total=%dms %s\n", time.Since(profStart).Milliseconds(), strings.Join(profMarks, " "))
 	}
 	d.chem.WakeRested()
 	// Consolidation rewrote the graph a thought round may be reading;
