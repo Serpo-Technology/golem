@@ -40,7 +40,6 @@ isa-yes	is a box a cube	yes
 isa-yes	is a box a shape	yes	
 isa-yes	is a boxing an activity	yes	
 isa-yes	is a bread a dish	yes	
-isa-yes	is a bright a quality	yes	
 isa-yes	is a bronze a gem	yes	
 isa-yes	is a brother a person	yes	
 isa-yes	is a brown a colour	yes	
@@ -61,11 +60,11 @@ isa-yes	is a cloud a weather	yes
 isa-yes	is a cocoa a drink	yes	
 isa-yes	is a coffee a drink	yes	
 isa-yes	is a coin a circle	yes	
-isa-yes	is a cold a quality	yes	
 isa-yes	is a colour a quality	yes	
 isa-yes	is a concrete a material	yes	
 isa-yes	is a container an object	yes	
 isa-yes	is a corn a grain	yes	
+isa-yes	is a courage a quality	yes	
 isa-yes	is a court a place	yes	
 isa-yes	is a crab a creature	yes	
 isa-yes	is a cream an ingredient	yes	
@@ -88,6 +87,7 @@ isa-yes	is an east a direction	yes
 isa-yes	is ebro a river	yes	
 isa-yes	is an emerald a gem	yes	
 isa-yes	is an evening a time	yes	
+isa-yes	is a faith a quality	yes	
 isa-yes	is a falcon a bird	yes	
 isa-yes	is a fear a feeling	yes	
 isa-yes	is a fear an idea	yes	
@@ -131,15 +131,11 @@ isa-no	is a builder a vehicle	no
 isa-no	is a cliff an instrument	no	
 isa-no	is a coin a furniture	no	
 isa-no	is a cylinder a bird	no	
-isa-no	is a dry an insect	no	
 isa-no	is ebro a reptile	no	
 isa-no	is a fruit a gem	no	
 isa-no	is a gray an animal	no	
-isa-no	is a hard a plant	no	
-isa-no	is a heavy a material	no	
 isa-no	is a honor a weather	no	
 isa-no	is a lake a building	no	
-isa-no	is a light an instrument	no	
 isa-no	is a miner a colour	no	
 isa-no	is a neighbor a mammal	no	
 isa-no	is an ocean a reptile	no	
@@ -153,7 +149,6 @@ isa-no	is a ruby a weather	no
 isa-no	is a shark a building	no	
 isa-no	is a sister a clothing	no	
 isa-no	is a slug an instrument	no	
-isa-no	is a soft a furniture	no	
 isa-no	is a star a colour	no	
 isa-no	is tiber an insect	no	
 isa-no	is urals a flower	no	
@@ -177,35 +172,40 @@ isa-no	is a bird a plant	no
 isa-no	is a black a plant	no	
 isa-no	is a blue a weather	no	
 isa-no	is a box a vehicle	no	
-isa-no	is a bright an instrument	no	
 isa-no	is a bronze a furniture	no	
 isa-no	is a brother a colour	no	
 isa-no	is a brown a bird	no	
 isa-no	is a buffalo an insect	no	
-names	what is a banded iron chest	chest|furniture|storage	
-names	what is a big blue truck	landcar|truck|vehicle	
-names	what is a black leather jacket	clothing|garment|jacket	
-names	what is a blue clawed lobster	animal|crustacean|lobster	
-names	what is a branching red coral	animal|cnidarian|coral	
-names	what is a bright neon softball	ball|equipment|softball	
-names	what is a bright twisting kaleidoscope	kaleidoscope|plaything|toy	
-names	what is a broad iron axe	axe|handtool|tool	
-names	what is a brown leather knapsack	container|knapsack|thing	
-names	what is a calm careful doctor	doctor|person|worker	
+isa-no	is a builder an insect	no	
+isa-no	is a camel a fruit	no	
+isa-no	is caspian an animal	no	
+isa-no	is a cave a plant	no	
+isa-no	is a child a tool	no	
+isa-no	is a circle a building	no	
+names	what is a armed downy octopus	animal|mollusk|octopus|thing	
+names	what is a beaded silver necklace	accessory|clothing|necklace	
+names	what is a bent scribbling writer	person|thing|writer	
+names	what is a black cordless drill	drill|object|powertool|thing|tool	
+names	what is a black striped zebra	animal|mammal|thing|zebra	
+names	what is a blue denim trouser	clothing|thing|trouser	
+names	what is a bright arching rainbow	rainbow|skylight|thing|weather	
+names	what is a bright red poppy	plant|poppy|thing	
+names	what is a bright yellow taxi	landcar|object|taxi|thing|vehicle	
+names	what is a broad oval platter	dishware|kitchenware|platter	
+names	what is a brown wooden drum	drum|instrument|object|thing	
+names	what is a charred fallen meteorite	meteorite|smallbody|space	
 names	what is a chunky clay mug	dishware|kitchenware|mug	
-names	what is a colorful whirling pinwheel	pinwheel|plaything|toy	
-names	what is a curled glassy prawn	animal|crustacean|prawn	
-names	what is a dark green cedar	cedar|plant|tree	
-names	what is a deep silver ladle	kitchenware|ladle|utensil	
-names	what is a domed blue mosque	building|mosque|place	
-names	what is a fiery orange sunset	skylight|sunset|weather	
-names	what is a flat ridged griddle	cookware|griddle|kitchenware	
-names	what is a folding canvas cot	bed|cot|furniture	
-names	what is a geared steel winch	appliance|machine|winch	
-names	what is a golden brass trumpet	instrument|thing|trumpet	
-names	what is a gray wolf	animal|wolf	
-names	what is a green leaf	green	
-names	what is a green scaly lizard	animal|lizard|reptile	
-names	what is a heavy brown bear	animal|bear|mammal	
+names	what is a coiled chambered nautilus	animal|mollusk|nautilus|thing	
+names	what is a crushed cardboard carton	box|carton|container|cube|object|shape|thing	
+names	what is a dangling cloth puppet	figure|puppet|toy	
+names	what is a deep blue sapphire	gem|material|mineral|sapphire	
+names	what is a dented metal locker	furniture|locker|object|storage|thing	
+names	what is a dull gray iron	iron|material|metal	
+names	what is a fast black motorcycle	motorcycle|object|thing|vehicle	
+names	what is a five-armed amber starfish	animal|creature|starfish|thing	
+names	what is a flat rubber raft	object|raft|thing|vehicle|watercraft	
+names	what is a fogged swimming goggles	equipment|goggles|protective	
+names	what is a fuzzy yellow tennisball	ball|equipment|shape|sphere|tennisball	
+names	what is a glossy russet chestnut	chestnut|nut	
 regression	is a person an animal	yes	taught, answered no since the handoff
 regression	does a person show courage	yes	taught, answered no since the handoff

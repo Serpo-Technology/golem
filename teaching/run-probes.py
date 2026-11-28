@@ -120,8 +120,14 @@ def main():
         t["n"] += 1
         if kind == "names":
             ok = any(w and w in ans.lower() for w in expect.split("|"))
-            t["firm" if ok else "wrong"] += 1
-            if not ok:
+            if ok:
+                t["firm"] += 1
+            elif v == "unknown":
+                t["unknown"] += 1
+            elif v == "none":
+                t["silent"] += 1
+            else:
+                t["wrong"] += 1
                 wrong.append((q, expect, ans))
         elif expect == "yes":
             if v == "yes":

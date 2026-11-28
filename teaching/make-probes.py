@@ -49,6 +49,12 @@ MASS = {"weather", "clothing", "furniture", "material", "food", "equipment", "st
 # Abstract on the member side too: brown IS a colour, while a ball is merely equipment and
 # is still "a ball". Only these carry bareness down to their members.
 ABSTRACT = {"colour", "quality", "state", "art"}
+# Bare quality adjectives sit in the kinds graph under "quality" ("a heavy is a quality"),
+# so asking "is a heavy a material" turns an adjective into a malformed noun subject.
+ADJECTIVES = {
+    "bright", "cold", "dark", "dry", "dull", "hard", "heavy",
+    "hot", "light", "rough", "sharp", "smooth", "soft", "wet",
+}
 # "a utensil", not "an utensil": the letter is a vowel and the sound is not.
 CONSONANT_U = {"utensil", "uniform", "unicorn", "university", "union"}
 
@@ -90,6 +96,8 @@ def add(kind, q, expect, note=""):
 members = sorted(w for w in kinds if closure(w))
 seen_cat = {}
 for w in members:
+    if w in ADJECTIVES:
+        continue
     for cat in sorted(closure(w)):
         if cat == "thing":
             continue                      # true of everything, so it separates nothing
@@ -108,6 +116,8 @@ for w in members:
 neg = 0
 stride = max(1, len(members) // 70)
 for i, w in enumerate(members[::stride] + members):
+    if w in ADJECTIVES:
+        continue
     cl = closure(w)
     if not cl:
         continue
