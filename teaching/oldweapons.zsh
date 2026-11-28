@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# A wide armory of old arms across four kinds (blade, polearm, ranged, bludgeon), each
+# A wide armory of old arms across four kinds (blade, polearm, projectile, bludgeon), each
 # shown on its own percept, named, placed under its kind and under the weapon
 # superordinate, and tied into the world by who bears it and what it strikes. The kinds
 # abstract from the shared naming; the wield and battle relations weave the arms to the
@@ -61,14 +61,14 @@ teach "a three pronged trident"   trident    polearm ""
 teach "a sharp sweeping glaive"   glaive     polearm ""
 nap
 
-# --- Ranged ------------------------------------------------------------------
-teach "a bent horn bow"           bow        ranged yay
-teach "a heavy loaded crossbow"   crossbow   ranged ""
-teach "a woven leather sling"     sling      ranged ""
-teach "a huge wooden catapult"    catapult   ranged mancınık
-teach "a light throwing javelin"  javelin    ranged cirit
-teach "a giant bolt ballista"     ballista   ranged ""
-teach "a small feathered dart"    dart       ranged ""
+# --- Projectiles -------------------------------------------------------------
+teach "a bent horn bow"           bow        projectile yay
+teach "a heavy loaded crossbow"   crossbow   projectile ""
+teach "a woven leather sling"     sling      projectile ""
+teach "a huge wooden catapult"    catapult   projectile mancınık
+teach "a light throwing javelin"  javelin    projectile cirit
+teach "a giant bolt ballista"     ballista   projectile ""
+teach "a small feathered dart"    dart       projectile ""
 nap
 
 # --- Bludgeons ---------------------------------------------------------------

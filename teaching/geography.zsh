@@ -12,7 +12,8 @@ log()  { print -r -- "$(date +%H:%M:%S) $*" }
 sayw() { local i; for i in 1 2 3; do $GOLEM tell "$1" >/dev/null 2>&1 && { sleep 0.15; return 0 }; sleep 1; done; return 0 }
 fact() { sayw "$1"; sleep $GAP }
 nap()  { log "(nap)"; $GOLEM sleep >/dev/null 2>&1; sleep "${BLOCKGAP:-6}" }
-kindof() { local n=$1 k=$2; fact "the $n is a $k"; fact "the $n is a $k"; }
+kindof()   { local n=$1 k=$2; fact "the $n is a $k"; fact "the $n is a $k"; }
+properof() { local n=$1 k=$2; fact "$n is a $k"; fact "$n is a $k"; }
 
 $GOLEM status >/dev/null 2>&1 || { log "daemon unreachable"; exit 1 }
 log "########## geography begins ##########"
@@ -31,8 +32,8 @@ cities=(
 i=0
 for row in "${cities[@]}"; do
   set -- ${(z)row}
-  kindof "$1" city
-  fact "the $1 sits in the $2"
+  properof "$1" city
+  fact "$1 sits in $2"
   i=$((i+1)); (( i % 6 == 0 )) && nap
 done
 nap
@@ -46,7 +47,7 @@ i=0
 for row in "${rivers[@]}"; do
   set -- ${(z)row}
   kindof "$1" river
-  fact "the $1 flowed through the $2"
+  fact "the $1 flowed through $2"
   i=$((i+1)); (( i % 6 == 0 )) && nap
 done
 nap
@@ -61,12 +62,12 @@ mts=("everest asia" "alps europe" "andes america" "kilimanjaro africa"
 i=0
 for row in "${mts[@]}"; do
   set -- ${(z)row}
-  kindof "$1" mountain
-  fact "the $1 rises in the $2"
+  properof "$1" mountain
+  fact "$1 rises in $2"
   i=$((i+1)); (( i % 6 == 0 )) && nap
 done
 nap
-fact "the everest is taller than the alps"; fact "the everest is the tallest mountain"
+fact "everest is taller than the alps"; fact "everest is the tallest mountain"
 fact "a mountain is taller than a hill"
 nap
 
@@ -76,7 +77,7 @@ for s in atlantic pacific mediterranean baltic caspian arctic; do
   kindof "$s" sea
 done
 nap
-fact "the pacific is bigger than the baltic"; fact "the mediterranean touched the egypt"
-fact "the atlantic touched the america"; fact "a sea holds a water"; fact "a ship crossed the atlantic"
+fact "the pacific is bigger than the baltic"; fact "the mediterranean touched egypt"
+fact "the atlantic touched america"; fact "a sea holds a water"; fact "a ship crossed the atlantic"
 nap
 log "########## geography complete ##########"

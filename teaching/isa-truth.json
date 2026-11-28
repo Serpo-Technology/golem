@@ -1411,6 +1411,7 @@
   "en": {
    "a armed downy octopus": [
     "animal",
+    "creature",
     "mollusk",
     "octopus",
     "thing"
@@ -1445,9 +1446,17 @@
     "morningstar",
     "weapon"
    ],
+   "a bare face urals": [
+    "mountain",
+    "urals"
+   ],
    "a bare walking foot": [
     "foot",
     "part"
+   ],
+   "a barren face kilimanjaro": [
+    "kilimanjaro",
+    "mountain"
    ],
    "a beaded evening purse": [
     "bag",
@@ -1485,7 +1494,7 @@
    ],
    "a bent horn bow": [
     "bow",
-    "ranged",
+    "projectile",
     "weapon"
    ],
    "a bent iron crowbar": [
@@ -1496,11 +1505,13 @@
     "tool"
    ],
    "a bent scribbling writer": [
+    "animal",
     "person",
     "thing",
     "writer"
    ],
    "a bent stitching tailor": [
+    "animal",
     "person",
     "tailor",
     "thing"
@@ -1604,6 +1615,7 @@
     "skate"
    ],
    "a blazing yellow sun": [
+    "shape",
     "space",
     "star",
     "sun",
@@ -1611,6 +1623,7 @@
    ],
    "a blue clawed lobster": [
     "animal",
+    "creature",
     "crustacean",
     "lobster",
     "thing"
@@ -1658,6 +1671,10 @@
     "shape",
     "thing"
    ],
+   "a braided bend yangtze": [
+    "river",
+    "yangtze"
+   ],
    "a branching red coral": [
     "animal",
     "cnidarian",
@@ -1666,12 +1683,18 @@
    ],
    "a brass key": [
     "key",
+    "material",
     "metal",
     "thing"
    ],
    "a brass lantern": [
     "lantern",
+    "material",
     "metal"
+   ],
+   "a breezy harbour shanghai": [
+    "city",
+    "shanghai"
    ],
    "a brief violent squall": [
     "squall",
@@ -1685,6 +1708,7 @@
     "weather"
    ],
    "a bright blue vega": [
+    "shape",
     "space",
     "star",
     "thing",
@@ -1696,6 +1720,7 @@
     "toy"
    ],
    "a bright happy daughter": [
+    "animal",
     "daughter",
     "person",
     "relative",
@@ -1706,7 +1731,8 @@
     "equipment",
     "shape",
     "softball",
-    "sphere"
+    "sphere",
+    "toy"
    ],
    "a bright orange kayak": [
     "kayak",
@@ -1721,6 +1747,7 @@
     "toy"
    ],
    "a bright polished silver": [
+    "gem",
     "material",
     "metal",
     "silver"
@@ -1736,6 +1763,7 @@
     "villa"
    ],
    "a bright skipping girl": [
+    "animal",
     "child",
     "girl",
     "person",
@@ -1782,10 +1810,15 @@
     "thing"
    ],
    "a brilliant white sirius": [
+    "shape",
     "sirius",
     "space",
     "star",
     "thing"
+   ],
+   "a brisk current tiber": [
+    "river",
+    "tiber"
    ],
    "a broad green maple": [
     "maple",
@@ -1812,6 +1845,7 @@
     "thing"
    ],
    "a broad muscular smith": [
+    "animal",
     "person",
     "smith",
     "thing",
@@ -1886,18 +1920,25 @@
     "object",
     "thing"
    ],
+   "a bustling quarter toronto": [
+    "city",
+    "toronto"
+   ],
    "a busy round cook": [
+    "animal",
     "cook",
     "person",
     "thing",
     "worker"
    ],
    "a busy young builder": [
+    "animal",
     "builder",
     "person",
     "thing"
    ],
    "a calm careful doctor": [
+    "animal",
     "doctor",
     "person",
     "thing",
@@ -1914,12 +1955,14 @@
     "space"
    ],
    "a cheerful running boy": [
+    "animal",
     "boy",
     "child",
     "person",
     "thing"
    ],
    "a cheerful young sister": [
+    "animal",
     "person",
     "relative",
     "sister",
@@ -1932,7 +1975,8 @@
    "a chipped ceramic plate": [
     "dishware",
     "kitchenware",
-    "plate"
+    "plate",
+    "utensil"
    ],
    "a chipped stoneware jug": [
     "container",
@@ -2029,10 +2073,18 @@
     "dwelling",
     "house"
    ],
+   "a craggy summit andes": [
+    "andes",
+    "mountain"
+   ],
    "a crisp glittering frost": [
     "frost",
     "precipitation",
     "weather"
+   ],
+   "a crowded skyline barcelona": [
+    "barcelona",
+    "city"
    ],
    "a crowded white ferry": [
     "ferry",
@@ -2162,7 +2214,8 @@
    "a deep wooden bowl": [
     "bowl",
     "dishware",
-    "kitchenware"
+    "kitchenware",
+    "utensil"
    ],
    "a delicate painted saucer": [
     "dishware",
@@ -2192,8 +2245,13 @@
     "skylight",
     "weather"
    ],
+   "a distant avenue izmir": [
+    "city",
+    "izmir"
+   ],
    "a distant blazing rigel": [
     "rigel",
+    "shape",
     "space",
     "star",
     "thing"
@@ -2240,7 +2298,12 @@
     "moth",
     "thing"
    ],
+   "a dusty quarter mumbai": [
+    "city",
+    "mumbai"
+   ],
    "a dusty stooped miner": [
+    "animal",
     "miner",
     "person",
     "thing"
@@ -2385,6 +2448,7 @@
    "a floating glowing jellyfish": [
     "animal",
     "cnidarian",
+    "creature",
     "jellyfish",
     "thing"
    ],
@@ -2396,6 +2460,10 @@
     "equipment",
     "goggles",
     "protective"
+   ],
+   "a foggy quarter manchester": [
+    "city",
+    "manchester"
    ],
    "a folded straw-coloured omelette": [
     "dish",
@@ -2425,7 +2493,8 @@
     "equipment",
     "puck",
     "shape",
-    "sphere"
+    "sphere",
+    "toy"
    ],
    "a fuzzy brown teddy": [
     "figure",
@@ -2442,7 +2511,8 @@
     "equipment",
     "shape",
     "sphere",
-    "tennisball"
+    "tennisball",
+    "toy"
    ],
    "a galvanized metal pail": [
     "container",
@@ -2464,10 +2534,11 @@
    ],
    "a giant bolt ballista": [
     "ballista",
-    "ranged",
+    "projectile",
     "weapon"
    ],
    "a giggling wobbling toddler": [
+    "animal",
     "child",
     "person",
     "thing",
@@ -2485,6 +2556,18 @@
     "container",
     "object",
     "thing"
+   ],
+   "a glassy channel rhine": [
+    "rhine",
+    "river"
+   ],
+   "a glassy horizon baltic": [
+    "baltic",
+    "sea"
+   ],
+   "a gleaming harbour lyon": [
+    "city",
+    "lyon"
    ],
    "a glossy russet chestnut": [
     "chestnut",
@@ -2518,6 +2601,7 @@
    "a golden lion": [
     "animal",
     "lion",
+    "mammal",
     "thing"
    ],
    "a golden ripe wheat": [
@@ -2536,6 +2620,7 @@
     "hood"
    ],
    "a gray gentle grandmother": [
+    "animal",
     "grandmother",
     "person",
     "relative",
@@ -2555,6 +2640,7 @@
    ],
    "a gray wolf": [
     "animal",
+    "mammal",
     "thing",
     "wolf"
    ],
@@ -2580,15 +2666,14 @@
     "vehicle"
    ],
    "a green frog": [
+    "amphibian",
     "animal",
     "frog",
     "thing"
    ],
    "a green grass tuft": [
     "grass",
-    "plant",
-    "thing",
-    "tuft"
+    "plant"
    ],
    "a green jumping grasshopper": [
     "animal",
@@ -2706,7 +2791,8 @@
    "a heavy iron pan": [
     "cookware",
     "kitchenware",
-    "pan"
+    "pan",
+    "utensil"
    ],
    "a heavy leather rucksack": [
     "bag",
@@ -2717,7 +2803,7 @@
    ],
    "a heavy loaded crossbow": [
     "crossbow",
-    "ranged",
+    "projectile",
     "weapon"
    ],
    "a heavy oak drawbridge": [
@@ -2748,6 +2834,10 @@
     "object",
     "thing",
     "tool"
+   ],
+   "a hilly avenue glasgow": [
+    "city",
+    "glasgow"
    ],
    "a hooked steel halberd": [
     "halberd",
@@ -2813,8 +2903,12 @@
    ],
    "a huge wooden catapult": [
     "catapult",
-    "ranged",
+    "projectile",
     "weapon"
+   ],
+   "a humid skyline kyoto": [
+    "city",
+    "kyoto"
    ],
    "a humming brass dynamo": [
     "dynamo",
@@ -2840,6 +2934,10 @@
     "skylight",
     "weather"
    ],
+   "a jagged ridge everest": [
+    "everest",
+    "mountain"
+   ],
    "a jeweled golden goblet": [
     "dishware",
     "goblet",
@@ -2853,6 +2951,7 @@
     "thing"
    ],
    "a kind steady nurse": [
+    "animal",
     "nurse",
     "person",
     "thing"
@@ -2948,6 +3047,10 @@
     "thing",
     "vehicle"
    ],
+   "a leafy market mombasa": [
+    "city",
+    "mombasa"
+   ],
    "a leafy tossed salad": [
     "dish",
     "salad"
@@ -2966,14 +3069,23 @@
    ],
    "a light throwing javelin": [
     "javelin",
-    "ranged",
+    "projectile",
     "weapon"
    ],
+   "a lively market hamburg": [
+    "city",
+    "hamburg"
+   ],
    "a lively young brother": [
+    "animal",
     "brother",
     "person",
     "relative",
     "thing"
+   ],
+   "a lofty ridge fuji": [
+    "fuji",
+    "mountain"
    ],
    "a long arched viaduct": [
     "bridge",
@@ -3037,6 +3149,7 @@
    ],
    "a long pale squid": [
     "animal",
+    "creature",
     "mollusk",
     "squid",
     "thing"
@@ -3193,12 +3306,17 @@
     "protective",
     "shinguard"
    ],
+   "a muddy current amazon": [
+    "amazon",
+    "river"
+   ],
    "a muddy leather football": [
     "ball",
     "equipment",
     "football",
     "shape",
-    "sphere"
+    "sphere",
+    "toy"
    ],
    "a narrow birch canoe": [
     "canoe",
@@ -3214,6 +3332,10 @@
     "storage",
     "thing"
    ],
+   "a narrow skyline lagos": [
+    "city",
+    "lagos"
+   ],
    "a narrow wooden footbridge": [
     "bridge",
     "building",
@@ -3224,6 +3346,10 @@
     "peeler",
     "utensil"
    ],
+   "a noisy market geneva": [
+    "city",
+    "geneva"
+   ],
    "a open steady hand": [
     "hand",
     "part"
@@ -3233,6 +3359,7 @@
     "part"
    ],
    "a open-mouthed loud singer": [
+    "animal",
     "person",
     "singer",
     "thing"
@@ -3311,6 +3438,7 @@
    ],
    "a pallid steamed rice": [
     "dish",
+    "grain",
     "ingredient",
     "rice"
    ],
@@ -3326,6 +3454,7 @@
     "thing"
    ],
    "a patient standing teacher": [
+    "animal",
     "person",
     "teacher",
     "thing",
@@ -3336,7 +3465,8 @@
     "basketball",
     "equipment",
     "shape",
-    "sphere"
+    "sphere",
+    "toy"
    ],
    "a perforated metal colander": [
     "colander",
@@ -3377,6 +3507,7 @@
     "skirt"
    ],
    "a plump cheerful baker": [
+    "animal",
     "baker",
     "person",
     "thing",
@@ -3421,6 +3552,7 @@
     "thing"
    ],
    "a proud crowned king": [
+    "animal",
     "king",
     "person",
     "thing",
@@ -3455,6 +3587,7 @@
     "thing"
    ],
    "a quiet watchful hunter": [
+    "animal",
     "hunter",
     "person",
     "thing"
@@ -3564,11 +3697,24 @@
     "material",
     "metal"
    ],
+   "a reedy current danube": [
+    "danube",
+    "river"
+   ],
    "a regal crowned queen": [
+    "animal",
     "person",
     "queen",
     "thing",
     "worker"
+   ],
+   "a restless avenue busan": [
+    "busan",
+    "city"
+   ],
+   "a restless swell atlantic": [
+    "atlantic",
+    "sea"
    ],
    "a rich green emerald": [
     "emerald",
@@ -3606,6 +3752,7 @@
     "powerplant"
    ],
    "a robed grave judge": [
+    "animal",
     "judge",
     "person",
     "thing"
@@ -3666,7 +3813,8 @@
     "vegetable"
    ],
    "a round clay plate": [
-    "plate"
+    "plate",
+    "utensil"
    ],
    "a round clay pot": [
     "container",
@@ -3675,8 +3823,11 @@
     "thing"
    ],
    "a round copper coin": [
+    "circle",
     "coin",
-    "metal"
+    "material",
+    "metal",
+    "shape"
    ],
    "a round dwarf ceres": [
     "ceres",
@@ -3719,7 +3870,10 @@
     "thing"
    ],
    "a round red ball": [
-    "ball"
+    "ball",
+    "shape",
+    "sphere",
+    "toy"
    ],
    "a round red bead": [
     "bead"
@@ -3790,6 +3944,10 @@
     "thing",
     "vehicle"
    ],
+   "a rugged summit atlas": [
+    "atlas",
+    "mountain"
+   ],
    "a russet capped acorn": [
     "acorn",
     "nut"
@@ -3825,6 +3983,10 @@
     "object",
     "seat",
     "thing"
+   ],
+   "a salty expanse mediterranean": [
+    "mediterranean",
+    "sea"
    ],
    "a scalding amber tea": [
     "drink",
@@ -3879,6 +4041,7 @@
     "reactor"
    ],
    "a seated unhurried driver": [
+    "animal",
     "driver",
     "person",
     "thing"
@@ -3888,6 +4051,10 @@
     "buffalo",
     "mammal",
     "thing"
+   ],
+   "a shallow bend seine": [
+    "river",
+    "seine"
    ],
    "a sharp flat chisel": [
     "chisel",
@@ -4006,6 +4173,7 @@
     "tool"
    ],
    "a shiny yellow gold": [
+    "gem",
     "gold",
     "material",
     "metal"
@@ -4023,8 +4191,13 @@
    "a sideways scuttling crab": [
     "animal",
     "crab",
+    "creature",
     "crustacean",
     "thing"
+   ],
+   "a silted bank ganges": [
+    "ganges",
+    "river"
    ],
    "a silver darting herring": [
     "animal",
@@ -4131,6 +4304,10 @@
     "part",
     "skin"
    ],
+   "a sleepy market milan": [
+    "city",
+    "milan"
+   ],
    "a slender pointed minaret": [
     "building",
     "minaret",
@@ -4187,9 +4364,14 @@
    ],
    "a slow spiral snail": [
     "animal",
+    "bug",
     "mollusk",
     "snail",
     "thing"
+   ],
+   "a sluggish channel volga": [
+    "river",
+    "volga"
    ],
    "a small black ant": [
     "animal",
@@ -4271,7 +4453,7 @@
    ],
    "a small feathered dart": [
     "dart",
-    "ranged",
+    "projectile",
     "weapon"
    ],
    "a small glazed figurine": [
@@ -4305,6 +4487,7 @@
     "tool"
    ],
    "a small iron nail": [
+    "material",
     "metal",
     "nail"
    ],
@@ -4371,6 +4554,7 @@
     "thing"
    ],
    "a small smiling baby": [
+    "animal",
     "baby",
     "child",
     "person",
@@ -4417,6 +4601,7 @@
     "watercraft"
    ],
    "a smiling near friend": [
+    "animal",
     "friend",
     "person",
     "thing"
@@ -4443,6 +4628,10 @@
     "rollingpin",
     "utensil"
    ],
+   "a snowcapped slope alps": [
+    "alps",
+    "mountain"
+   ],
    "a soft blue beret": [
     "beret",
     "clothing",
@@ -4461,6 +4650,7 @@
    ],
    "a soft slimy slug": [
     "animal",
+    "bug",
     "mollusk",
     "slug",
     "thing"
@@ -4506,6 +4696,7 @@
     "mineral"
    ],
    "a spattered absorbed painter": [
+    "animal",
     "painter",
     "person",
     "thing"
@@ -4566,6 +4757,7 @@
    "a spotted deer": [
     "animal",
     "deer",
+    "mammal",
     "thing"
    ],
    "a spotted golden leopard": [
@@ -4585,6 +4777,10 @@
     "moon",
     "space",
     "thing"
+   ],
+   "a sprawling skyline newyork": [
+    "city",
+    "newyork"
    ],
    "a springy steel tongs": [
     "kitchenware",
@@ -4609,7 +4805,8 @@
    "a squat porcelain teapot": [
     "dishware",
     "kitchenware",
-    "teapot"
+    "teapot",
+    "utensil"
    ],
    "a stacked cut sandwich": [
     "dish",
@@ -4637,7 +4834,12 @@
     "dish",
     "dumpling"
    ],
+   "a steep slope elbrus": [
+    "elbrus",
+    "mountain"
+   ],
    "a stern armored soldier": [
+    "animal",
     "person",
     "soldier",
     "thing",
@@ -4654,7 +4856,12 @@
     "baseball",
     "equipment",
     "shape",
-    "sphere"
+    "sphere",
+    "toy"
+   ],
+   "a stormy tide pacific": [
+    "pacific",
+    "sea"
    ],
    "a stout infantry pike": [
     "pike",
@@ -4662,6 +4869,7 @@
     "weapon"
    ],
    "a stout jolly uncle": [
+    "animal",
     "person",
     "relative",
     "thing",
@@ -4715,6 +4923,7 @@
     "balloon",
     "object",
     "thing",
+    "toy",
     "vehicle"
    ],
    "a striped mesh jersey": [
@@ -4773,10 +4982,15 @@
     "utensil"
    ],
    "a sturdy young son": [
+    "animal",
     "person",
     "relative",
     "son",
     "thing"
+   ],
+   "a sunlit avenue riodejaneiro": [
+    "city",
+    "riodejaneiro"
    ],
    "a swaying rope hammock": [
     "bed",
@@ -4784,6 +4998,10 @@
     "hammock",
     "object",
     "thing"
+   ],
+   "a swift channel nile": [
+    "nile",
+    "river"
    ],
    "a swift cratered mercury": [
     "mercury",
@@ -4806,6 +5024,7 @@
     "toy"
    ],
    "a tall bearded sailor": [
+    "animal",
     "person",
     "sailor",
     "thing",
@@ -4822,6 +5041,7 @@
     "thing"
    ],
    "a tall calm father": [
+    "animal",
     "father",
     "person",
     "relative",
@@ -4975,8 +5195,13 @@
     "sunflower",
     "thing"
    ],
+   "a terraced harbour chicago": [
+    "chicago",
+    "city"
+   ],
    "a thick blue book": [
-    "book"
+    "book",
+    "sign"
    ],
    "a thick damp fog": [
     "cloudform",
@@ -5023,12 +5248,20 @@
     "trident",
     "weapon"
    ],
+   "a tidy rooftop saintpetersburg": [
+    "city",
+    "saintpetersburg"
+   ],
    "a tight metal clamp": [
     "clamp",
     "handtool",
     "object",
     "thing",
     "tool"
+   ],
+   "a tiled rooftop alexandria": [
+    "alexandria",
+    "city"
    ],
    "a tilted teal uranus": [
     "planet",
@@ -5054,6 +5287,7 @@
    ],
    "a tiny gray snail": [
     "animal",
+    "bug",
     "snail",
     "thing"
    ],
@@ -5081,6 +5315,7 @@
     "hut"
    ],
    "a tiny sleeping infant": [
+    "animal",
     "child",
     "infant",
     "person",
@@ -5097,6 +5332,10 @@
     "object",
     "storage",
     "thing"
+   ],
+   "a turbid bank ebro": [
+    "ebro",
+    "river"
    ],
    "a turning stone mill": [
     "appliance",
@@ -5121,6 +5360,7 @@
     "pasta"
    ],
    "a uniformed alert pilot": [
+    "animal",
     "person",
     "pilot",
     "thing"
@@ -5145,14 +5385,20 @@
    "a veined white marble": [
     "marble",
     "material",
-    "stone"
+    "stone",
+    "toy"
    ],
    "a vivid open eye": [
     "eye",
     "part"
    ],
+   "a walled rooftop naples": [
+    "city",
+    "naples"
+   ],
    "a warm brown bronze": [
     "bronze",
+    "gem",
     "material",
     "metal"
    ],
@@ -5161,6 +5407,7 @@
     "dish"
    ],
    "a warm gentle aunt": [
+    "animal",
     "aunt",
     "person",
     "relative",
@@ -5179,6 +5426,7 @@
     "viola"
    ],
    "a warm smiling mother": [
+    "animal",
     "mother",
     "person",
     "relative",
@@ -5201,6 +5449,7 @@
     "toad"
    ],
    "a waving nearby neighbor": [
+    "animal",
     "neighbor",
     "person",
     "thing"
@@ -5222,11 +5471,13 @@
     "surfboard"
    ],
    "a weathered patient fisher": [
+    "animal",
     "fisher",
     "person",
     "thing"
    ],
    "a weathered strong farmer": [
+    "animal",
     "farmer",
     "person",
     "thing",
@@ -5251,7 +5502,8 @@
    "a whistling steel kettle": [
     "cookware",
     "kettle",
-    "kitchenware"
+    "kitchenware",
+    "utensil"
    ],
    "a white billowing sailboat": [
     "object",
@@ -5325,6 +5577,10 @@
     "mammal",
     "thing"
    ],
+   "a wide bend mississippi": [
+    "mississippi",
+    "river"
+   ],
    "a wide chopping machete": [
     "blade",
     "machete",
@@ -5367,10 +5623,22 @@
     "tub",
     "vessel"
    ],
+   "a winding bank thames": [
+    "river",
+    "thames"
+   ],
+   "a winding harbour sydney": [
+    "city",
+    "sydney"
+   ],
    "a winding printed maze": [
     "maze",
     "puzzle",
     "toy"
+   ],
+   "a windswept rooftop munich": [
+    "city",
+    "munich"
    ],
    "a wooden brown chair": [
     "chair",
@@ -5418,7 +5686,7 @@
     "thing"
    ],
    "a woven leather sling": [
-    "ranged",
+    "projectile",
     "sling",
     "weapon"
    ],
@@ -5495,6 +5763,10 @@
     "temple",
     "thing"
    ],
+   "an icy reach caspian": [
+    "caspian",
+    "sea"
+   ],
    "an old carved lute": [
     "instrument",
     "lute",
@@ -5526,6 +5798,14 @@
     "thing",
     "vehicle",
     "wagon"
+   ],
+   "an open brine arctic": [
+    "arctic",
+    "sea"
+   ],
+   "an open quarter istanbul": [
+    "city",
+    "istanbul"
    ],
    "an orange carrot": [
     "carrot",

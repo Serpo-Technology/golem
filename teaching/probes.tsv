@@ -182,30 +182,30 @@ isa-no	is caspian an animal	no
 isa-no	is a cave a plant	no	
 isa-no	is a child a tool	no	
 isa-no	is a circle a building	no	
-names	what is a armed downy octopus	animal|mollusk|octopus|thing	
-names	what is a beaded silver necklace	accessory|clothing|necklace	
-names	what is a bent scribbling writer	person|thing|writer	
-names	what is a black cordless drill	drill|object|powertool|thing|tool	
-names	what is a black striped zebra	animal|mammal|thing|zebra	
-names	what is a blue denim trouser	clothing|thing|trouser	
-names	what is a bright arching rainbow	rainbow|skylight|thing|weather	
-names	what is a bright red poppy	plant|poppy|thing	
-names	what is a bright yellow taxi	landcar|object|taxi|thing|vehicle	
-names	what is a broad oval platter	dishware|kitchenware|platter	
-names	what is a brown wooden drum	drum|instrument|object|thing	
-names	what is a charred fallen meteorite	meteorite|smallbody|space	
-names	what is a chunky clay mug	dishware|kitchenware|mug	
-names	what is a coiled chambered nautilus	animal|mollusk|nautilus|thing	
+names	what is a armed downy octopus	animal|creature|mollusk|octopus|thing	
+names	what is a barren face kilimanjaro	kilimanjaro|mountain	
+names	what is a bent horn bow	bow|projectile|weapon	
+names	what is a black buzzing fly	animal|fly|insect|thing	
+names	what is a black slim clarinet	clarinet|instrument|object|thing|windinstrument	
+names	what is a blue cutting jigsaw	jigsaw|object|powertool|thing|tool	
+names	what is a brass key	key|material|metal|thing	
+names	what is a bright neon softball	ball|equipment|shape|softball|sphere|toy	
+names	what is a bright twisting kaleidoscope	kaleidoscope|plaything|toy	
+names	what is a broad green maple	maple|plant|thing|tree	
+names	what is a brown fuzzy kiwi	fruit|kiwi|plant|thing	
+names	what is a bulky nylon duffel	bag|container|duffel|object|thing	
+names	what is a cheerful young sister	animal|person|relative|sister|thing	
+names	what is a clear half-circle protractor	device|object|protractor|thing|tool	
+names	what is a colorful whirling pinwheel	pinwheel|plaything|toy	
 names	what is a crushed cardboard carton	box|carton|container|cube|object|shape|thing	
 names	what is a dangling cloth puppet	figure|puppet|toy	
 names	what is a deep blue sapphire	gem|material|mineral|sapphire	
 names	what is a dented metal locker	furniture|locker|object|storage|thing	
-names	what is a dull gray iron	iron|material|metal	
-names	what is a fast black motorcycle	motorcycle|object|thing|vehicle	
-names	what is a five-armed amber starfish	animal|creature|starfish|thing	
-names	what is a flat rubber raft	object|raft|thing|vehicle|watercraft	
-names	what is a fogged swimming goggles	equipment|goggles|protective	
-names	what is a fuzzy yellow tennisball	ball|equipment|shape|sphere|tennisball	
-names	what is a glossy russet chestnut	chestnut|nut	
+names	what is a drawstring leather pouch	bag|container|object|pouch|thing	
+names	what is a faint swarming krill	animal|crustacean|krill|thing	
+names	what is a fine white salt	ingredient|material|mineral|salt	
+names	what is a flat gray flounder	animal|fish|flounder|thing	
+names	what is a floating glowing jellyfish	animal|cnidarian|creature|jellyfish|thing	
+names	what is a frozen rubber puck	ball|equipment|puck|shape|sphere|toy	
 regression	is a person an animal	yes	taught, answered no since the handoff
 regression	does a person show courage	yes	taught, answered no since the handoff
