@@ -988,6 +988,12 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// "A theorem is theoretical", "is a cat observed?", "what kind of knowledge is X?":
+	// read or tag the graph-level epistemic kind before told-membership or is-a runs.
+	if ans, ok := d.planEpistemicKind(frame, raw, momentID); ok {
+		return ans, nil
+	}
+
 	// "A zebra is an animal": a told membership, recorded defeasibly so is-a reads a
 	// hedged yes, before the statement path could write it as a plain "be" proposition.
 	// The told fact never joins the grounded categories, so it cannot pull a thing in.

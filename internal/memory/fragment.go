@@ -166,6 +166,10 @@ const (
 	// RelFallback links a procedure or guarded action moment to its fallback or
 	// rollback branch moment ("..., otherwise roll back the patch").
 	RelFallback = "fallback"
+	// RelEpistemic links a concept or proposition moment to an epistemic-kind
+	// concept (observed, theoretical, inferred, executed) so the knowledge's
+	// nature lives in the graph and selects which disposer checks it.
+	RelEpistemic = "epistemic"
 	// RelValue links a computed fact to the number its computation evaluated to,
 	// the result half of "6 + 7 = 13" held apart from the operand roles so the
 	// value reads off the fact directly.

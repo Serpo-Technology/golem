@@ -80,7 +80,7 @@ func (s *Store) ConceptsByGloss(phrase string, limit int) ([]*Fragment, error) {
 	// grammar living in the graph is not a thing a gloss can refer to.
 	return s.query(`SELECT `+fragmentCols+` FROM fragments
 		WHERE kind = ?
-		AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source')
+		AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'epistemic')
 		AND instr(' ' || lower(content) || ' ', ' ' || ? || ' ') > 0
 		ORDER BY id LIMIT ?`, KindConcept, q, limit)
 }
@@ -521,6 +521,34 @@ func (s *Store) NamingPairs() ([]NamingPair, error) {
 	for rows.Next() {
 		var p NamingPair
 		if err := rows.Scan(&p.Word, &p.Concept, &p.Cooc, &p.WordTotal, &p.Existing); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DirectClassAnchors returns direct word-to-abstraction temporal links written
+// by class-addressed attention grounding (distinct from indirect co-occurrence
+// through shared episodic percepts). Second-order categories use these direct
+// class links to distinguish deliberate class-level teaching from incidental
+// room company.
+func (s *Store) DirectClassAnchors() ([]NamingPair, error) {
+	rows, err := s.db.Query(`
+		SELECT l.from_id, l.to_id, l.weight
+		FROM links l
+		JOIN fragments wd ON wd.id = l.from_id AND wd.kind = ?
+		JOIN fragments c ON c.id = l.to_id AND c.kind = ? AND c.template LIKE 'abs:%'
+		WHERE l.rel = ?`,
+		KindWord, KindConcept, RelTemporal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NamingPair
+	for rows.Next() {
+		var p NamingPair
+		if err := rows.Scan(&p.Word, &p.Concept, &p.Cooc); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

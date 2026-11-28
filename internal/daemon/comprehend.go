@@ -1464,7 +1464,7 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	// is a defeasible inductive read of the groundings, so the membership it carries is held
 	// hedged, never firm; the guard keeps kindSupersOf off entirely when the ladder is off.
 	derived := !grounded && d.cfg.KindLadderEnabled && d.isCategory(cat) && d.kindSupersOf(member.ID)[cat.ID]
-	told := !grounded && !derived && (d.isCategory(cat) || d.isParticipant(member.ID)) && d.toldIsA(member.ID, cat.ID)
+	told := !grounded && !derived && (d.isCategory(cat) || d.isParticipant(member.ID) || d.isTheoreticalCategory(cat.ID)) && d.toldIsA(member.ID, cat.ID)
 	// A derived or told membership answers a hedged "probably"; only a grounded one is firm.
 	hedged := told || derived
 	yes := grounded || hedged
@@ -1502,22 +1502,12 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	return upperFirst(word) + ", " + lowerFirst(clause), true
 }
 
-// toldIsA reports whether GOLEM was told the member belongs to the category, directly or
-// through a told membership in a category grounded under it (told a zebra is an animal,
-// and an animal grounded under a thing, a zebra is told to be a thing too). It reads the
-// told-membership edges alone, never the groundings the categories are built from, so a
-// told fact answers defeasibly without joining the grounded hierarchy.
+// toldIsA reports whether GOLEM was told the member belongs to the category,
+// directly or coherently along a transitive chain of RelToldIsA edges and
+// grounded categories (the coherence disposer for theoretical and told-only
+// domains). It never pulls a told fact into the grounded hierarchy.
 func (d *Daemon) toldIsA(memberID, catID uint64) bool {
-	edges, err := d.store.LinksFromRel([]uint64{memberID}, memory.RelToldIsA)
-	if err != nil {
-		return false
-	}
-	for _, e := range edges {
-		if e.To == catID || d.isA(e.To, catID) {
-			return true
-		}
-	}
-	return false
+	return d.coherentToldIsA(memberID, catID)
 }
 
 // planToldIsA records a membership GOLEM is told: "a zebra is an animal" links the zebra
@@ -1555,11 +1545,11 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, momentID uint64) (string, bool
 			return "", false
 		}
 	} else {
-		if cat == nil || !d.isCategory(cat) {
-			return "", false // the predicate is not a known category: a naming or a property, not membership
+		if cat == nil || (!d.isCategory(cat) && !d.isTheoreticalCategory(cat.ID)) {
+			return "", false // the predicate is not a known or theoretical category: a naming or a property, not membership
 		}
-		if member != nil && (d.isCategory(member) || member.ID == cat.ID || d.isA(member.ID, cat.ID)) {
-			return "", false // a category subject, an identity, or already grounded: leave it
+		if member != nil && (member.ID == cat.ID || d.isA(member.ID, cat.ID) || d.isA(cat.ID, member.ID)) {
+			return "", false // an identity, already grounded, or reverse-hierarchy cycle: leave it
 		}
 		if member == nil {
 			// The thing is new: introduce it as a concept so the told membership has something
@@ -1572,6 +1562,9 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, momentID uint64) (string, bool
 	}
 	if err := d.store.LinkRel(member.ID, cat.ID, memory.RelToldIsA, comprehendWeight*trust); err != nil {
 		return "", false
+	}
+	if !selfIdentity && !d.hasSensoryGrounding(member.ID) {
+		d.tagEpistemicKind(member.ID, EpistemicTheoretical)
 	}
 	d.noteFocus(member)
 	if selfIdentity {

@@ -396,7 +396,7 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 		spared = append(spared, RelOstends)
 	}
 	if spareSemantic {
-		spared = append(spared, RelAgent, RelPatient, RelToldIsA, RelPrecondition, RelStep, RelFallback, RelCause)
+		spared = append(spared, RelAgent, RelPatient, RelToldIsA, RelPrecondition, RelStep, RelFallback, RelCause, RelEpistemic)
 	}
 	holes := "rel <> ?" + strings.Repeat(" AND rel <> ?", len(spared)-1)
 	args := append(append([]any{linkNightlyKeep}, spared...), KindCodeNode, KindCodeNode)
@@ -420,7 +420,7 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 	}
 	if _, err := ex.Exec(`UPDATE links SET weight = weight * ?
 		WHERE `+holes+`
-		AND to_id NOT IN (SELECT id FROM fragments WHERE category IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant'))
+		AND to_id NOT IN (SELECT id FROM fragments WHERE category IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant', 'epistemic'))
 		AND to_id   NOT IN (SELECT id FROM fragments WHERE kind = ?)
 		AND from_id NOT IN (SELECT id FROM fragments WHERE kind = ?)`+extra,
 		args...); err != nil {
@@ -475,14 +475,25 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 	// the edge itself is spared the fade: the rung has to outlive the grounding that
 	// justified it, and this prune would otherwise take the superordinate a member still
 	// reaches through.
+	conceptKeepExtra := ""
+	conceptArgs := []any{KindConcept, RelGrounds, RelAgent, RelPatient, RelToldIsA, RelKindOf}
+	if spareSemantic {
+		// During consolidated sleep, also preserve concepts participating in
+		// explicit epistemic-kind tags or told-membership hierarchies so
+		// theoretical and told-only domains survive without sensory percepts.
+		conceptKeepExtra = `
+			AND id NOT IN (SELECT from_id FROM links WHERE rel = ?)
+			AND id NOT IN (SELECT from_id FROM links WHERE rel = ? UNION SELECT to_id FROM links WHERE rel = ?)`
+		conceptArgs = append(conceptArgs, RelEpistemic, RelToldIsA, RelToldIsA)
+	}
 	if r, err := ex.Exec(`DELETE FROM fragments WHERE kind = ?
-		AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant')
+		AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant', 'epistemic')
 		AND id NOT IN (SELECT from_id FROM links WHERE rel = ?)
 			AND id NOT IN (SELECT to_id FROM links WHERE rel = ? OR rel = ?)
 			AND id NOT IN (SELECT to_id FROM links WHERE rel = ?
 				AND from_id IN (SELECT id FROM fragments WHERE category = 'participant'))
-			AND id NOT IN (SELECT to_id FROM links WHERE rel = ?)`,
-		KindConcept, RelGrounds, RelAgent, RelPatient, RelToldIsA, RelKindOf); err != nil {
+			AND id NOT IN (SELECT to_id FROM links WHERE rel = ?)`+conceptKeepExtra,
+		conceptArgs...); err != nil {
 		return int(pruned), err
 	} else if n, err := r.RowsAffected(); err == nil {
 		semPruned += n

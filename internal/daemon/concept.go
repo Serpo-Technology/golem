@@ -397,6 +397,17 @@ func (d *Daemon) growAbstractions() (born int) {
 		ostByWord[p.Word][p.Concept] += p.Mass
 		ostTotal[p.Word] += p.Mass
 	}
+	directClassByWord := map[uint64]map[uint64]bool{}
+	if d.cfg.OstensiveCoreEnabled {
+		if dcs, err := d.store.DirectClassAnchors(); err == nil {
+			for _, p := range dcs {
+				if directClassByWord[p.Word] == nil {
+					directClassByWord[p.Word] = map[uint64]bool{}
+				}
+				directClassByWord[p.Word][p.Concept] = true
+			}
+		}
+	}
 
 	byWord := map[uint64][]memory.NamingPair{}
 	wordIDs := make([]uint64, 0, len(pairs))
@@ -723,45 +734,62 @@ func (d *Daemon) growAbstractions() (born int) {
 		// members are chosen by company alone, and it is exactly those words (a circle, a
 		// rectangle, an idea) whose rungs hand a firm membership to everything beneath them.
 		if d.cfg.OstensiveCoreEnabled {
-			held := make(map[uint64]bool, len(core))
+			// A pure second-order category is taught directly over classes via
+			// class-addressed attention grounding (zero concrete percepts in its
+			// core, and at least absRefreshFloor abstract members backed by
+			// direct word-to-class links). Its members ARE those classes rather
+			// than their underlying percepts, so skip the first-order percept
+			// coverage filter that would otherwise demand every percept beneath
+			// those classes appear in core too.
+			pureSecondOrder := len(core) >= absRefreshFloor
+			directClasses := directClassByWord[w.ID]
 			for _, cs := range core {
-				held[cs.concept] = true
-			}
-			kept := core[:0]
-			for _, cs := range core {
-				if !abstractMember[cs.concept] {
-					kept = append(kept, cs)
-					continue
+				if !abstractMember[cs.concept] || !directClasses[cs.concept] {
+					pureSecondOrder = false
+					break
 				}
-				var total, covered int
-				if idx := d.absIdx; idx != nil {
-					sub := idx.absGrounds[cs.concept]
-					total = len(sub)
-					for toID := range sub {
-						if held[toID] {
-							covered++
-						}
-					}
-				} else {
-					sub, err := d.store.LinksFromRel([]uint64{cs.concept}, memory.RelGrounds)
-					if err != nil {
+			}
+			if !pureSecondOrder {
+				held := make(map[uint64]bool, len(core))
+				for _, cs := range core {
+					held[cs.concept] = true
+				}
+				kept := core[:0]
+				for _, cs := range core {
+					if !abstractMember[cs.concept] {
+						kept = append(kept, cs)
 						continue
 					}
-					total = len(sub)
-					for _, e := range sub {
-						if held[e.To] {
-							covered++
+					var total, covered int
+					if idx := d.absIdx; idx != nil {
+						sub := idx.absGrounds[cs.concept]
+						total = len(sub)
+						for toID := range sub {
+							if held[toID] {
+								covered++
+							}
+						}
+					} else {
+						sub, err := d.store.LinksFromRel([]uint64{cs.concept}, memory.RelGrounds)
+						if err != nil {
+							continue
+						}
+						total = len(sub)
+						for _, e := range sub {
+							if held[e.To] {
+								covered++
+							}
 						}
 					}
+					if total == 0 {
+						continue // grounds nothing, so there is no extension to place
+					}
+					if float64(covered) >= kindLadderOverlap*float64(total) {
+						kept = append(kept, cs)
+					}
 				}
-				if total == 0 {
-					continue // grounds nothing, so there is no extension to place
-				}
-				if float64(covered) >= kindLadderOverlap*float64(total) {
-					kept = append(kept, cs)
-				}
+				core = kept
 			}
-			core = kept
 		}
 
 		// The full conditions gate a mint; an existing abstraction keeps
@@ -1888,6 +1916,14 @@ func (d *Daemon) attendedWarmest(n int) []warmEntry {
 			damp[g.To] += strength * heat[g.From]
 		}
 	}
+	if subs, err := d.store.LinksToRel(inhibitors, memory.RelKindOf); err == nil {
+		for _, s := range subs {
+			if _, held := heat[s.From]; !held {
+				continue
+			}
+			damp[s.From] += strength * heat[s.To]
+		}
+	}
 	out := make([]warmEntry, 0, len(all))
 	for _, e := range all {
 		h := e.heat - damp[e.id]
@@ -1942,6 +1978,7 @@ func (d *Daemon) attentionAnchors() []recentMoment {
 	warm := d.attendedWarmest(attentionConceptCap)
 	now := time.Now()
 	var out []recentMoment
+	classAddressed := false
 	for _, e := range warm {
 		if e.heat < attentionGroundingGate {
 			continue
@@ -1958,6 +1995,22 @@ func (d *Daemon) attentionAnchors() []recentMoment {
 		}
 		grounds, err := d.store.LinksFromRel([]uint64{e.id}, memory.RelGrounds)
 		if err != nil {
+			continue
+		}
+		_, isAbs := abstractionLemma(frags[0].Template)
+		// Structural class-addressing: when the freshly attended concept is a
+		// class (abs:*), anchor directly to the class node itself rather than
+		// leaking through to its newest episodic prototypes. Once a freshly
+		// attended class holds the focus, skip cooler concrete members so they
+		// cannot outvote the class with 4 episodic anchors to the class's 1.
+		if isAbs {
+			if len(grounds) > 0 {
+				out = append(out, recentMoment{id: frags[0].ID, template: frags[0].Template, at: frags[0].Time, heat: e.heat})
+				classAddressed = true
+			}
+			continue
+		}
+		if classAddressed {
 			continue
 		}
 		epIDs := make([]uint64, 0, len(grounds))
@@ -2575,8 +2628,21 @@ func (d *Daemon) warmConcepts(words []*memory.Fragment, amount float64) {
 	if err != nil {
 		return
 	}
+	// Scale each concept's excitation by its share relative to the word's
+	// strongest naming bond so a word's primary referent (such as an owned
+	// class) outranks weak residual co-naming bonds on individual members.
+	maxW := make(map[uint64]float64, len(ids))
 	for _, e := range names {
-		d.ws.excite(e.To, amount)
+		if e.Weight > maxW[e.From] {
+			maxW[e.From] = e.Weight
+		}
+	}
+	for _, e := range names {
+		scale := 1.0
+		if mw := maxW[e.From]; mw > 0 && e.Weight < mw {
+			scale = e.Weight / mw
+		}
+		d.ws.excite(e.To, amount*scale)
 	}
 }
 
