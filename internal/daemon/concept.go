@@ -1804,6 +1804,12 @@ func (d *Daemon) growConcepts() (born, named int) {
 				continue
 			}
 			w = p.Existing
+		} else if p.Existing > 0 && pointed[p.Concept] > 0 && p.Cooc < namesSmoothing && w < p.Existing {
+			// A directly ostended pairing whose transient temporal co-occurrence has
+			// decayed below the smoothing mass keeps its earned bond instead of being
+			// eroded by the fixed smoothing denominator while sibling exemplars keep
+			// WordTotal above namesEvidenceFloor.
+			w = p.Existing
 		}
 		// A percept-less concept gains no NEW name from cross-situational company.
 		// It is named when a telling introduces it and when a word binds to it

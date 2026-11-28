@@ -327,3 +327,47 @@ func TestOstendedCategorySurvivesAfterTemporalDecay(t *testing.T) {
 		}
 	}
 }
+
+// A dual-exemplar basic noun with live direct ostension must not have its
+// earned RelNames bonds crushed under namesWriteFloor while transient
+// RelTemporal links decay toward namesEvidenceFloor against namesSmoothing.
+func TestOstendedDualExemplarRelNamesSurvivesLongSleep(t *testing.T) {
+	d, s := testDaemon(t)
+	d.cfg.OstensiveCoreEnabled = true
+	d.cfg.OstensiveNamingEnabled = true
+	s.SpareOstension = true
+
+	base := time.Now().Add(-time.Hour)
+	exemplars := []string{"a barn owl on a branch", "a snowy owl in flight"}
+	for i, cap := range exemplars {
+		moments := feedShape(t, s, "vision", cap, 4, base.Add(time.Duration(i)*time.Minute))
+		for _, m := range moments {
+			anc := []recentMoment{{id: m.id, template: cap, channel: "vision", at: m.at}}
+			ws := d.mintWords("owl", "en", 0, anc, true)
+			for _, w := range ws {
+				if err := s.LinkRel(w.ID, m.id, memory.RelOstends, linkWeight); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	d.sleepCycle()
+	d.sleepCycle()
+
+	wOwl, _, err := s.WordNode("owl", "en", d.chem.Snapshot(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 80 {
+		d.sleepCycle()
+	}
+	for _, cap := range exemplars {
+		con, _ := s.ConceptByTemplate(cap)
+		if con == nil {
+			t.Fatalf("missing exemplar concept %q", cap)
+		}
+		if w := edgeWeightRel(t, s, wOwl.ID, con.ID, memory.RelNames); w < namesWriteFloor {
+			t.Fatalf("owl RelNames weight to %q eroded below namesWriteFloor after 80 sleeps: w=%.4f", cap, w)
+		}
+	}
+}
