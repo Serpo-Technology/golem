@@ -1087,7 +1087,7 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// whether it carried a question mark or not.
 	// "Ağacın yaprağı var mı": a Turkish possession question, answered from the
 	// stored proposition before the verb-clause paths, which have no "var" reading.
-	if ans, ok := d.planPossessionPolarTR(frame, raw); ok {
+	if ans, ok := d.planPossessionPolarPattern(frame, raw); ok {
 		return ans, nil
 	}
 	// "Is the leaf on the tree": a copula question carrying a place, answered from
@@ -1095,9 +1095,8 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	if ans, ok := d.planLocativePolar(frame); ok {
 		return ans, nil
 	}
-	// "Yaprak ormanda mı": the Turkish form of the same place question, the locative case
-	// standing in for the preposition, composing the placement chain the same way.
-	if ans, ok := d.planLocativePolarTR(frame, raw); ok {
+	// Pattern-driven polar spatial questions (such as Turkish "yaprak ormanda mı").
+	if ans, ok := d.planLocativePolarPattern(frame, raw); ok {
 		return ans, nil
 	}
 	// "Is the wing part of the bird": a part-whole question, read off its own
@@ -1424,17 +1423,19 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 		// names, so "what is chase" answers that chase is an action and not a
 		// thing.
 		action := c.Category == "verb" || c.Category == "relation"
-		kind := "thing"
+		lang := frame.Lang
+		if lang == "" {
+			lang = "en"
+		}
+		kindKey := "thing"
 		if action {
-			kind = "action"
+			kindKey = "action"
 		}
-		kindWord := grammar.Indefinite(kind)
-		if frame.Lang == "tr" {
-			kindWord = "bir şey"
-			if action {
-				kindWord = "bir eylem"
-			}
+		kind := d.gram.Word(lang, kindKey)
+		if kind == "" {
+			kind = kindKey
 		}
+		kindWord := d.gram.IndefiniteIn(lang, kind)
 		// The grounded kind speaks over the generic one: a concept a category
 		// grounds under is defined by that category, the same knowledge is-a
 		// answers from, so "what is a zebra" reads "an animal" and only a
@@ -1443,11 +1444,7 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 		if !action {
 			if groundedCat = d.groundedKindIn(c.ID, frame.Lang); groundedCat != nil {
 				catName := d.conceptName(groundedCat.ID, groundedCat.Content, frame.Lang)
-				if frame.Lang == "tr" {
-					kindWord = "bir " + catName
-				} else {
-					kindWord = grammar.Indefinite(catName)
-				}
+				kindWord = d.gram.IndefiniteIn(lang, catName)
 			}
 		}
 		// A definition carries a fresh fact when the exchange just set one down:

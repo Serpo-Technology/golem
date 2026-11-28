@@ -19,19 +19,44 @@ import (
 // when its participant surfaces are built.
 
 // participantPerson gives the subject pronoun and the copula forms a
-// participant takes from GOLEM's side of the talk: the self says "I am", the
-// addressee hears "you are", the two together "we are". ok is false for a
+// participant takes from GOLEM's side of the talk in the requested language,
+// read from memory-resident surface and copula nodes. ok is false for a
 // concept that is no participant.
-func (d *Daemon) participantPerson(id uint64) (subject, cop, negCop string, ok bool) {
+func (d *Daemon) participantPerson(lang string, id uint64) (subject, cop, negCop string, ok bool) {
+	if lang == "" {
+		lang = "en"
+	}
+	var surfaceKey, personKey, defSubj, defCop, defNeg string
 	switch id {
 	case d.selfID:
-		return "I", "am", "am not", true
+		surfaceKey, personKey, defSubj, defCop, defNeg = "firstperson", "1sg", "I", "am", "am not"
 	case d.userID:
-		return "you", "are", "are not", true
+		surfaceKey, personKey, defSubj, defCop, defNeg = "addressee", "2sg", "you", "are", "are not"
 	case d.bothID:
-		return "we", "are", "are not", true
+		surfaceKey, personKey, defSubj, defCop, defNeg = "firstpersonpl", "1pl", "we", "are", "are not"
+	default:
+		return "", "", "", false
 	}
-	return "", "", "", false
+	subject = d.gram.Word(lang, surfaceKey)
+	if subject == "" {
+		subject = d.participantName(id, lang)
+	}
+	if subject == "" && lang == "en" {
+		subject = defSubj
+	}
+	if subject == "" {
+		return "", "", "", false
+	}
+	var hasCop, hasNeg bool
+	cop, hasCop = d.gram.CopulaPerson(lang, personKey, false)
+	negCop, hasNeg = d.gram.CopulaPerson(lang, personKey, true)
+	if !hasCop && lang == "en" {
+		cop = defCop
+	}
+	if !hasNeg && lang == "en" {
+		negCop = defNeg
+	}
+	return subject, cop, negCop, true
 }
 
 // planIdentity reads a proper name told for a conversation participant: "you
@@ -184,10 +209,14 @@ func (d *Daemon) mustFragment(id uint64) *memory.Fragment {
 // golem"). It is the confirmation a naming earns and the answer a who-question
 // reads back.
 func (d *Daemon) sayIdentity(memberID uint64, name, lang string) string {
-	if lang == "" || lang == "en" {
-		if subject, cop, _, ok := d.participantPerson(memberID); ok {
+	if lang == "" {
+		lang = "en"
+	}
+	if subject, cop, _, ok := d.participantPerson(lang, memberID); ok {
+		if cop != "" {
 			return upperFirst(subject) + " " + cop + " " + name + "."
 		}
+		return upperFirst(subject) + " " + name + "."
 	}
 	if subject := d.participantName(memberID, lang); subject != "" {
 		return upperFirst(subject) + " " + name + "."
@@ -201,13 +230,28 @@ func (d *Daemon) sayIdentity(memberID uint64, name, lang string) string {
 // lead word, whether a telling or a climbed kind edge stands behind it; the clause
 // itself is the same either way.
 func (d *Daemon) sayParticipantIsA(lang string, memberID uint64, cat *memory.Fragment, yes, hedged bool) string {
-	subject, cop, negCop, ok := d.participantPerson(memberID)
+	if lang == "" {
+		lang = "en"
+	}
+	subject, cop, negCop, ok := d.participantPerson(lang, memberID)
 	if !ok {
 		return ""
 	}
-	catName := grammar.Indefinite(d.conceptName(cat.ID, cat.Content, lang))
+	catName := d.gram.IndefiniteIn(lang, d.conceptName(cat.ID, cat.Content, lang))
 	if yes {
+		if cop == "" {
+			return subject + " " + catName + "."
+		}
+		if d.gram.VerbFinal(lang) {
+			return subject + " " + catName + " " + cop + "."
+		}
 		return subject + " " + cop + " " + catName + "."
+	}
+	if negCop == "" {
+		return subject + " " + catName + "."
+	}
+	if d.gram.VerbFinal(lang) {
+		return subject + " " + catName + " " + negCop + "."
 	}
 	return subject + " " + negCop + " " + catName + "."
 }

@@ -70,6 +70,17 @@ type Params struct {
 	morphRules map[string]map[string][]MorphRule
 	irregs     map[string]map[string]map[string]string
 	irregRev   map[string]map[string][]MorphAnalysis
+	// Memory-resident clause patterns and closed-class grammatical markers
+	// compiled from prep:, poss:, cop:, qpart:, qfused:, qenclitic:, qaux:, pat:.
+	preps          map[string]map[string]string
+	prepRev        map[string]map[string]string
+	possVerbs      map[string]map[string]bool
+	personCop      map[string]map[string]string
+	polarParts     map[string]map[string]bool
+	polarFused     map[string]map[string]string
+	polarEnclitics map[string][]string
+	polarAux       map[string]map[string]string
+	patterns       map[string]map[string][]ClausePattern
 
 	// RoleHeld reports whether a concept has stood in a thematic role on the
 	// caller's record, the order-defense the best-fit rescue consults: a
@@ -114,10 +125,19 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 		suffixes:    map[string]string{},
 		surface:     map[string]map[string]string{},
 		learnedInfl: map[string]inflection{},
-		profiles:    map[string]*LangProfile{},
-		morphRules:  map[string]map[string][]MorphRule{},
-		irregs:      map[string]map[string]map[string]string{},
-		irregRev:    map[string]map[string][]MorphAnalysis{},
+		profiles:       map[string]*LangProfile{},
+		morphRules:     map[string]map[string][]MorphRule{},
+		irregs:         map[string]map[string]map[string]string{},
+		irregRev:       map[string]map[string][]MorphAnalysis{},
+		preps:          map[string]map[string]string{},
+		prepRev:        map[string]map[string]string{},
+		possVerbs:      map[string]map[string]bool{},
+		personCop:      map[string]map[string]string{},
+		polarParts:     map[string]map[string]bool{},
+		polarFused:     map[string]map[string]string{},
+		polarEnclitics: map[string][]string{},
+		polarAux:       map[string]map[string]string{},
+		patterns:       map[string]map[string][]ClausePattern{},
 	}
 	for _, e := range entries {
 		kind, lang, name, ok := splitKey(e.Key)
@@ -179,9 +199,48 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 			if feat, lemma, ok := strings.Cut(name, ":"); ok && feat != "" && lemma != "" {
 				p.addIrregular(lang, feat, lemma, e.Value)
 			}
+		case "prep":
+			if name != "" && e.Value != "" {
+				low := strings.ToLower(strings.TrimSpace(e.Value))
+				ensure(p.preps, lang)[name] = low
+				ensure(p.prepRev, lang)[low] = name
+			}
+		case "poss":
+			if name != "" {
+				ensure(p.possVerbs, lang)[strings.ToLower(name)] = true
+			}
+		case "cop":
+			if name != "" {
+				val := strings.TrimSpace(e.Value)
+				if val == "-" {
+					val = ""
+				}
+				ensure(p.personCop, lang)[name] = val
+			}
+		case "qpart":
+			if name != "" {
+				ensure(p.polarParts, lang)[strings.ToLower(name)] = true
+			}
+		case "qfused":
+			if name != "" && e.Value != "" {
+				ensure(p.polarFused, lang)[strings.ToLower(name)] = strings.ToLower(strings.TrimSpace(e.Value))
+			}
+		case "qenclitic":
+			if name != "" {
+				p.polarEnclitics[lang] = append(p.polarEnclitics[lang], strings.ToLower(name))
+			}
+		case "qaux":
+			if name != "" && e.Value != "" {
+				ensure(p.polarAux, lang)[strings.ToLower(name)] = strings.ToLower(strings.TrimSpace(e.Value))
+			}
+		case "pat":
+			if fam, patName, ok := strings.Cut(name, ":"); ok && fam != "" && patName != "" {
+				p.addPattern(lang, fam, patName, e.Value, e.Weight)
+			}
 		}
 	}
 	p.finalizeMorphRules()
+	p.finalizePatterns()
 	return p
 }
 

@@ -214,16 +214,9 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if frame.Comparative {
 		return d.storeComparison(frame, momentID, w)
 	}
-	// A Turkish locative clause marks place by the case and carries no verb
-	// ("yaprak ağaçta"), so the verb-based comprehension would mistake the cased
-	// ground for the predicate. Read it as a place before that path.
-	if frame.Lang == "tr" && d.comprehendLocativeTR(raw, momentID) {
-		return true
-	}
-	// A Latin locative clause places the figure with a preposition ("rosa in mensa
-	// est"); the preposition and copula carry no role the case parser reads, so the
-	// place is comprehended before it.
-	if frame.Lang == "la" && d.comprehendLocativeLA(raw, momentID) {
+	// Memory-resident locative patterns (case-marked, postpositional, or
+	// prepositional) read spatial clauses before the verb-clause splitter.
+	if d.comprehendLocativePattern(frame.Lang, raw, momentID) {
 		return true
 	}
 	// A Latin comparison ("rosa maior quam viola") orders two concepts on a scale
@@ -231,9 +224,9 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if frame.Lang == "la" && d.comprehendComparisonLA(raw, momentID) {
 		return true
 	}
-	// A Turkish possession clause marks holding by case and the existential "var"
-	// ("ağacın yaprağı var"), no verb, so it too is read before the verb path.
-	if frame.Lang == "tr" && d.comprehendPossessionTR(raw, momentID) {
+	// Memory-resident possession patterns (such as existential "ağacın yaprağı var")
+	// read non-verbal possession clauses before the verb-clause splitter.
+	if d.comprehendPossessionPattern(frame.Lang, raw, momentID) {
 		return true
 	}
 	// A part-of clause ("the leaf is part of the tree") names a part-whole, which the argument
@@ -337,9 +330,10 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if d.gram.LocativePrep(frame.Lang, m.Relation.Phrase) {
 		d.markLocative(rel.ID)
 	}
-	// An English possession verb ("the tree has a leaf") marks its relation
-	// possessive, so a Turkish "var" clause unifies onto it and renders by the case.
-	if possessionVerb(m.Relation.Phrase) {
+	// A possession verb ("the tree has a leaf", "el árbol tiene una hoja",
+	// "der baum hat ein blatt") marks its relation possessive so existential
+	// possession clauses in other tongues unify onto it.
+	if d.gram.IsPossessionVerb(frame.Lang, m.Relation.Phrase) {
 		d.markPossessive(rel.ID)
 	}
 	var patientID uint64
@@ -1487,8 +1481,8 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 		}
 		return word + ", " + lowerFirst(d.sayParticipantIsA(frame.Lang, member.ID, cat, yes, hedged)), true
 	}
-	memberName := grammar.Indefinite(d.conceptName(member.ID, member.Content, frame.Lang))
-	catName := grammar.Indefinite(d.conceptName(cat.ID, cat.Content, frame.Lang))
+	memberName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(member.ID, member.Content, frame.Lang))
+	catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
 	clause := d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent: grammar.Term{Phrase: memberName}, Action: grammar.Term{Phrase: "be"},
 		Patient: grammar.Term{Phrase: catName}, Negate: !yes}, d.chem.Snapshot())
@@ -1571,8 +1565,8 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, momentID uint64) (string, bool
 		return upperFirst(d.gram.Word(frame.Lang, "isee")) + ". " +
 			d.sayParticipantIsA(frame.Lang, member.ID, cat, true, true), true
 	}
-	memberName := grammar.Indefinite(d.conceptName(member.ID, member.Content, frame.Lang))
-	catName := grammar.Indefinite(d.conceptName(cat.ID, cat.Content, frame.Lang))
+	memberName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(member.ID, member.Content, frame.Lang))
+	catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
 	clause := d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent: grammar.Term{Phrase: memberName}, Action: grammar.Term{Phrase: "be"},
 		Patient: grammar.Term{Phrase: catName}}, d.chem.Snapshot())
@@ -1919,9 +1913,13 @@ func (d *Daemon) planAnalogy(frame grammar.Frame) (string, bool) {
 // so a swapped walk pair never inverts the spoken clause (invariant I2). The copula and
 // the standard marker come from the tongue's data.
 func (d *Daemon) sayComparison(lang string, subj *memory.Fragment, rel string, std *memory.Fragment, holds bool) string {
-	if lang == "tr" {
-		// Turkish marks the standard ablative and follows the adjective with "değil"
-		// to deny, no copula: "kedi fareden büyük", "kedi fareden büyük değil".
+	if lang == "" {
+		lang = "en"
+	}
+	pr := d.gram.Profile(lang)
+	if pr.Adposition == "post" && pr.CopulaPresent == "zero_3sg" {
+		// Postpositional zero-copula tongues mark the standard ablative and deny
+		// with the standing comparative negator ("kedi fareden büyük değil").
 		clause := d.conceptName(subj.ID, subj.Content, lang) + " " +
 			d.gram.Ablative(lang, d.conceptName(std.ID, std.Content, lang)) + " " + rel
 		if !holds {
@@ -1934,10 +1932,7 @@ func (d *Daemon) sayComparison(lang string, subj *memory.Fragment, rel string, s
 		return upperFirst(word) + ", " + strings.TrimSpace(clause) + "."
 	}
 	def := func(name string) string {
-		if a := d.gram.Article(lang); a != "" {
-			return a + " " + name
-		}
-		return name
+		return d.gram.DefiniteForm(lang, name)
 	}
 	than := d.gram.Word(lang, "than")
 	pred := strings.TrimSpace(rel + " " + than + " " + def(d.conceptName(std.ID, std.Content, lang)))
@@ -1963,6 +1958,9 @@ func (d *Daemon) comparativeClause(lang, subj string, dirs, stds []string, given
 	if len(dirs) == 0 || len(stds) == 0 {
 		return "", false
 	}
+	if lang == "" {
+		lang = "en"
+	}
 	// Each direction is a pole's content ("big", "small"), language-agnostic through the
 	// grouping and contrast logic; it realizes to the tongue's comparative surface here,
 	// so the same plan reads in any tongue the poles carry a form in.
@@ -1976,7 +1974,8 @@ func (d *Daemon) comparativeClause(lang, subj string, dirs, stds []string, given
 		surfaces = append(surfaces, surface)
 	}
 	rel := d.joinCoordinated(lang, surfaces)
-	if lang == "tr" {
+	pr := d.gram.Profile(lang)
+	if pr.Adposition == "post" && pr.CopulaPresent == "zero_3sg" {
 		abl := make([]string, len(stds))
 		for i, s := range stds {
 			abl[i] = d.gram.Ablative(lang, s)
@@ -1984,10 +1983,11 @@ func (d *Daemon) comparativeClause(lang, subj string, dirs, stds []string, given
 		clause := subj + " " + d.joinCoordinated(lang, abl) + " " + rel
 		return grammar.Sentence(strings.TrimSpace(clause)), true
 	}
-	if lang != "en" {
-		return "", false // other tongues read a comparison through their own query for now
+	than := d.gram.Word(lang, "than")
+	if than == "" {
+		return "", false
 	}
-	subjPhrase := definiteForm(lang, subj)
+	subjPhrase := d.gram.DefiniteForm(lang, subj)
 	if given {
 		if pron := d.gram.Pronoun(lang, "agent"); pron != "" {
 			subjPhrase = pron
@@ -1995,9 +1995,9 @@ func (d *Daemon) comparativeClause(lang, subj string, dirs, stds []string, given
 	}
 	defs := make([]string, len(stds))
 	for i, s := range stds {
-		defs[i] = definiteForm(lang, s)
+		defs[i] = d.gram.DefiniteForm(lang, s)
 	}
-	pred := strings.TrimSpace(rel + " " + d.gram.Word(lang, "than") + " " + d.joinCoordinated(lang, defs))
+	pred := strings.TrimSpace(rel + " " + than + " " + d.joinCoordinated(lang, defs))
 	line := d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent:   grammar.Term{Phrase: subjPhrase},
 		Action:  grammar.Term{Phrase: "be"},
@@ -2202,7 +2202,7 @@ func (d *Daemon) explainByCategory(lang, agentName string, catID uint64, rel str
 // question or its proposition grounds in nothing, so the older handling stands
 // and nothing is written as a fact.
 func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
-	clause, pastAux, ok := polarClause(frame.Lang, raw)
+	clause, pastAux, ok := d.polarClause(frame.Lang, raw)
 	if !ok {
 		return "", false
 	}
@@ -2297,11 +2297,10 @@ func (d *Daemon) planRelease(frame grammar.Frame, raw string) (string, bool) {
 		return "", false
 	}
 	d.held.clearStatus(heldHypothetical)
-	ack := "All right."
-	if frame.Lang == "tr" {
-		ack = "Peki."
+	if ack := d.gram.Word(frame.Lang, "ack_release"); ack != "" {
+		return ack, true
 	}
-	return ack, true
+	return "All right.", true
 }
 
 // planContinue is the open invitation to say more: "go on", "what else", a turn
@@ -2316,8 +2315,8 @@ func (d *Daemon) planContinue(frame grammar.Frame, raw string) (string, bool) {
 	if line, ok := d.volunteerRemark(frame.Lang); ok {
 		return line, true
 	}
-	if frame.Lang == "tr" {
-		return "Hakkında ekleyecek başka bir şeyim yok.", true
+	if msg := d.gram.Word(frame.Lang, "nothing_more"); msg != "" {
+		return msg, true
 	}
 	return "I have nothing more to add about it.", true
 }

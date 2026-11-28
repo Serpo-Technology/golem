@@ -35,48 +35,26 @@ func (d *Daemon) factIsPossessive(relContent string) bool {
 	return rel != nil && d.relationIsPossessive(rel.ID)
 }
 
-// possessionVerb reports whether an English verb names a possession, the small
-// closed class whose use marks its relation possessive so a Turkish "var" clause
-// unifies onto it.
-func possessionVerb(lemma string) bool {
-	switch lemma {
-	case "have", "own", "possess":
-		return true
+// comprehendPossessionPattern reads an existential or case-marked possession
+// clause in any language carrying pat:<lang>:possession:* patterns (such as
+// Turkish "ağacın yaprağı var"), unifying onto the shared possessive relation.
+func (d *Daemon) comprehendPossessionPattern(lang, raw string, momentID uint64) bool {
+	if lang == "" {
+		lang = "en"
 	}
-	return false
-}
-
-// resolveGround resolves the first of a set of candidate stems that names a
-// concept, the case-stripped forms a Turkish cased noun might reduce to.
-func (d *Daemon) resolveGround(cands []string, ok bool) *memory.Fragment {
-	if !ok {
-		return nil
-	}
-	for _, c := range cands {
-		if f := d.resolveConcept(c); f != nil {
-			return f
-		}
-	}
-	return nil
-}
-
-// comprehendPossessionTR reads a Turkish possession clause "X-GEN Y-POSS var"
-// ("ağacın yaprağı var"): the genitive noun is the possessor (the agent of having),
-// the possessive noun the possessed (the patient), and "var" closes it. The relation
-// is the possessive one warm from a recent telling (so it unifies with an English
-// "the tree has a leaf") or a general Turkish possession when none is warm. It
-// returns false when the clause is not that shape, so the verb-clause path stands.
-func (d *Daemon) comprehendPossessionTR(raw string, momentID uint64) bool {
-	tokens, _ := grammar.Tokenize(raw)
-	if len(tokens) != 3 || !d.gram.Existential("tr", tokens[2]) {
+	if !d.gram.HasClausePatterns(lang, "possession") {
 		return false
 	}
-	possessor := d.resolveGround(d.gram.GenitiveGround("tr", tokens[0]))
-	possessed := d.resolveGround(d.gram.PossessiveGround("tr", tokens[1]))
+	tokens, _ := grammar.Tokenize(raw)
+	m, ok := d.gram.MatchClausePattern(lang, "possession", tokens, d.resolveIn(lang))
+	if !ok {
+		return false
+	}
+	possessor, possessed := m.Concepts["owner"], m.Concepts["owned"]
 	if possessor == nil || possessed == nil || possessor.ID == possessed.ID {
 		return false
 	}
-	rel := d.possessionRelationTR()
+	rel := d.possessionRelation(lang)
 	if rel == nil {
 		return false
 	}
@@ -93,17 +71,14 @@ func (d *Daemon) comprehendPossessionTR(raw string, momentID uint64) bool {
 	return true
 }
 
-// possessionRelationTR resolves the relation a Turkish possession clause stands in:
-// the possessive relation warm from a recent telling (so a Turkish "var" clause
-// spoken right after its English form joins that one relation), or a general Turkish
-// possession concept when none is warm. The general one is named so a later query
-// resolves it by content; resolveRelation keeps only a relation, so sharing the form
-// with the English "have" verb is harmless.
-func (d *Daemon) possessionRelationTR() *memory.Fragment {
+// possessionRelation resolves the possessive relation for a language: the
+// possessive relation warm from a recent telling (so a cross-tongue clause
+// joins that one relation), or a general possessive concept when none is warm.
+func (d *Daemon) possessionRelation(lang string) *memory.Fragment {
 	if warm := d.warmestRelation(); warm != nil && d.relationIsPossessive(warm.ID) {
 		return warm
 	}
-	const tpl = "rel:tr:have"
+	tpl := "rel:" + lang + ":have"
 	if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
 		return c
 	}
@@ -113,39 +88,45 @@ func (d *Daemon) possessionRelationTR() *memory.Fragment {
 		fmt.Fprintf(d.out, "possession relation mint error: %v\n", err)
 		return nil
 	}
-	d.nameRelationInTongue(c, "have", "tr")
+	d.nameRelationInTongue(c, "have", lang)
 	d.markPossessive(c.ID)
 	return c
 }
 
-// possessionClauseTR renders "X-GEN Y-POSS var" ("Ağacın yaprağı var") through the
-// genitive and possessive cases, the Turkish form a possession relation takes where
-// English uses "has".
-func (d *Daemon) possessionClauseTR(possessor, possessed string) string {
-	clause := d.gram.Genitive("tr", possessor) + " " + d.gram.Possessive("tr", possessed) + " var"
+// possessionClause renders an existential/case-marked possession clause using
+// pat:<lang>:possession:say.
+func (d *Daemon) possessionClause(lang, possessor, possessed string) string {
+	if line, ok := d.gram.RealizeClausePattern(lang, "possession", "say", map[string]string{
+		"owner": possessor,
+		"owned": possessed,
+	}); ok {
+		return line
+	}
+	clause := d.gram.Genitive(lang, possessor) + " " + d.gram.Possessive(lang, possessed) + " " + d.gram.Word(lang, "exist")
 	return grammar.Sentence(clause)
 }
 
-// planPossessionPolarTR answers a Turkish possession question "X-GEN Y-POSS var mı"
-// ("ağacın yaprağı var mı", does the tree have a leaf) from the stored proposition,
-// the affirmed clause the same "var" form the figure's possession reads. It returns
-// false when the clause is not a possession question, so ordinary handling stands.
-func (d *Daemon) planPossessionPolarTR(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "tr" {
+// planPossessionPolarPattern answers a polar possession question in any
+// language carrying pat:<lang>:possession:* patterns (such as Turkish
+// "ağacın yaprağı var mı").
+func (d *Daemon) planPossessionPolarPattern(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	if !d.gram.HasClausePatterns(lang, "possession") {
 		return "", false
 	}
-	// The existential clause carries no verb, so the frame's force is unreliable; the
-	// question particle is read off the surface the same way a polar question is.
-	clause, _, ok := polarClause(frame.Lang, raw)
+	clause, _, ok := d.polarClause(lang, raw)
 	if !ok {
 		return "", false
 	}
 	tokens, _ := grammar.Tokenize(clause)
-	if len(tokens) != 3 || !d.gram.Existential("tr", tokens[2]) {
+	m, ok := d.gram.MatchClausePattern(lang, "possession", tokens, d.resolveIn(lang))
+	if !ok {
 		return "", false
 	}
-	possessor := d.resolveGround(d.gram.GenitiveGround("tr", tokens[0]))
-	possessed := d.resolveGround(d.gram.PossessiveGround("tr", tokens[1]))
+	possessor, possessed := m.Concepts["owner"], m.Concepts["owned"]
 	if possessor == nil || possessed == nil {
 		return "", false
 	}
@@ -158,10 +139,10 @@ func (d *Daemon) planPossessionPolarTR(frame grammar.Frame, raw string) (string,
 		}
 	}
 	if !held {
-		return upperFirst(d.gram.Word(frame.Lang, "no")) + ".", true
+		return upperFirst(d.gram.Word(lang, "no")) + ".", true
 	}
-	affirmed := d.possessionClauseTR(
-		d.conceptName(possessor.ID, possessor.Content, frame.Lang),
-		d.conceptName(possessed.ID, possessed.Content, frame.Lang))
-	return upperFirst(d.gram.Word(frame.Lang, "yes")) + ", " + lowerFirst(affirmed), true
+	affirmed := d.possessionClause(lang,
+		d.conceptName(possessor.ID, possessor.Content, lang),
+		d.conceptName(possessed.ID, possessed.Content, lang))
+	return upperFirst(d.gram.Word(lang, "yes")) + ", " + lowerFirst(affirmed), true
 }

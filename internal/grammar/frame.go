@@ -6,6 +6,7 @@ package grammar
 
 import (
 	"strings"
+	"unicode"
 
 	"golem/internal/memory"
 )
@@ -149,7 +150,7 @@ func (f Frame) FirstQual() (string, Term) {
 // magnitude. A question mark anywhere is reported separately because it
 // carries force, not content.
 func Tokenize(s string) (tokens []string, question bool) {
-	question = strings.Contains(s, "?")
+	question = strings.Contains(s, "?") || strings.Contains(s, "¿")
 	for field := range strings.FieldsSeq(strings.ToLower(s)) {
 		if tok := cleanToken(field); tok != "" {
 			tokens = append(tokens, tok)
@@ -172,7 +173,10 @@ const symbolRunes = "+-*/<>="
 // operator symbols survives whole as a symbol token.
 func cleanToken(field string) string {
 	content := func(r rune) bool {
-		return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r > 127
+		if r <= 127 {
+			return r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
+		}
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
 	}
 	tok := strings.TrimFunc(field, func(r rune) bool { return !content(r) })
 	if tok == "" {

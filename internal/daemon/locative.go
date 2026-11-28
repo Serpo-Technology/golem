@@ -259,48 +259,52 @@ func (d *Daemon) planPartWholeWh(frame grammar.Frame, raw string) (string, bool)
 	return upperFirst(subject) + " " + verb + " part of the " + wholeName + ".", true
 }
 
-// locativeClause renders "FIGURE is PREP GROUND" ("the leaf is on the tree")
-// through the copula construction, the preposition and ground riding as the
-// complement the way an is-a answer's category does. The figure and ground are
-// already glossed; the figure is "it" when the subject is carried from a clause
-// just spoken. It returns false when the engine cannot speak the clause.
+// locativeClause renders a spatial placement clause in any tongue, driven by
+// memory-resident postpositions, prepositions, typology profiles, and
+// pat:<lang>:locative:* realization patterns.
 func (d *Daemon) locativeClause(lang, figure, prep, ground string, given, negate bool, chem limbic.State) (string, bool) {
-	if lang == "tr" {
-		// Turkish marks place by case, no preposition or copula. A specific place
-		// takes the postposition over the genitive ground ("yaprak ağacın üstünde");
-		// a general one takes the locative case ("yaprak ağaçta"). The figure is named
-		// (no inflected pronoun for it here).
-		var clause string
-		if post, ok := d.gram.PostpositionFor(lang, prep); ok {
-			clause = figure + " " + d.gram.Genitive(lang, ground) + " " + post
-		} else {
-			clause = figure + " " + d.gram.Locative(lang, ground)
-		}
+	if lang == "" {
+		lang = "en"
+	}
+	if post, ok := d.gram.PostpositionFor(lang, prep); ok {
+		clause := figure + " " + d.gram.Genitive(lang, ground) + " " + post
 		if negate {
-			// Turkish denies a copular place with the standing negator "değil" after the
-			// placed phrase ("yaprak ormanda değil"), the same word a comparison is denied with.
 			if not := d.gram.Word(lang, "notcompare"); not != "" {
 				clause += " " + not
 			}
 		}
 		return grammar.Sentence(clause), true
 	}
-	if lang == "la" {
-		// Latin places the figure with a preposition over the ground and the copula
-		// est: "rosa in mensa est". The preposition is the Latin form of the relation.
-		prepWord := latinPrepFor[prep]
-		if prepWord == "" {
-			prepWord = prep
+	pr := d.gram.Profile(lang)
+	if pr.Adposition == "post" && pr.CopulaPresent == "zero_3sg" {
+		clause := figure + " " + d.gram.Locative(lang, ground)
+		if negate {
+			if not := d.gram.Word(lang, "notcompare"); not != "" {
+				clause += " " + not
+			}
 		}
-		return grammar.Sentence(figure + " " + prepWord + " " + ground + " est"), true
+		return grammar.Sentence(clause), true
 	}
-	subject := definiteForm(lang, figure)
+	if !negate {
+		if line, ok := d.gram.RealizeClausePattern(lang, "locative", "say", map[string]string{
+			"figure": figure,
+			"prep":   prep,
+			"ground": ground,
+		}); ok {
+			return line, true
+		}
+	}
+	prepWord := prep
+	if w, ok := d.gram.PrepositionFor(lang, prep); ok {
+		prepWord = w
+	}
+	subject := d.gram.DefiniteForm(lang, figure)
 	if given {
 		if pron := d.gram.Pronoun(lang, "agent"); pron != "" {
 			subject = pron
 		}
 	}
-	comp := prep + " " + definiteForm(lang, ground)
+	comp := prepWord + " " + d.gram.DefiniteForm(lang, ground)
 	line := d.realizeAs(lang, grammar.Frame{
 		Force:   grammar.ForceStatement,
 		Action:  grammar.Term{Phrase: "be"},
@@ -314,14 +318,9 @@ func (d *Daemon) locativeClause(lang, figure, prep, ground string, given, negate
 	return line, true
 }
 
-// definiteForm marks a gloss definite for a tongue that uses an article ("the
-// tree"); a caseless tongue (Turkish) leaves the bare noun, its definiteness read
-// from context until the locative case lands.
+// definiteForm marks a gloss definite for a tongue that uses an article.
 func definiteForm(lang, gloss string) string {
-	if lang == "tr" || gloss == "" {
-		return gloss
-	}
-	return "the " + gloss
+	return grammar.Builtin().DefiniteForm(lang, gloss)
 }
 
 // locativeChainDepth bounds the placement walk so a cycle in the grounds cannot loop.
@@ -411,92 +410,87 @@ func (d *Daemon) planLocativePolar(frame grammar.Frame) (string, bool) {
 	return d.answerPolar(frame.Lang, figure, rel, ground, false, belief, supposed, lender, conf), true
 }
 
-// comprehendLocativeTR reads a Turkish locative clause, which marks place by the
-// locative case and carries no relation word ("yaprak ağaçta", the leaf is at the
-// tree). The locative-cased noun is the ground and the bare noun the figure. The
-// relation is the locative one warm from a recent telling, so an English "the leaf
-// is on the tree" and its Turkish echo are the one relation; a general Turkish
-// locative is minted when none is warm. It returns false when the clause is not a
-// bare locative (no locative case, a referent unresolved, or more than the two
-// nouns), so the ordinary verb-clause path stands.
-func (d *Daemon) comprehendLocativeTR(raw string, momentID uint64) bool {
-	tokens, _ := grammar.Tokenize(raw)
-	// Postposition form: figure ground-GEN postposition ("yaprak ağacın üstünde"),
-	// the postposition naming the precise place its English preposition does, so it
-	// joins that relation across tongues.
-	if len(tokens) == 3 {
-		if prep, ok := d.gram.Postposition("tr", tokens[2]); ok {
-			figure := d.resolveConcept(tokens[0])
-			ground := d.resolveGround(d.gram.GenitiveGround("tr", tokens[1]))
-			if figure != nil && ground != nil && figure.ID != ground.ID {
-				return d.storeLocative(momentID, figure, ground, d.prepositionRelation(prep))
-			}
-		}
+// comprehendLocativePattern reads a spatial placement clause in any language
+// carrying memory-resident pat:<lang>:locative:* patterns (Turkish postposition
+// or locative case, Latin preposition + copula, or any language loaded into
+// memory).
+func (d *Daemon) comprehendLocativePattern(lang, raw string, momentID uint64) bool {
+	if lang == "" {
+		lang = "en"
 	}
-	// General locative form: figure ground-LOC ("yaprak ağaçta"). The relation is the warm
-	// locative one or a general Turkish locative.
-	figure, ground, ok := d.parseLocativeContainmentTR(raw)
+	if !d.gram.HasClausePatterns(lang, "locative") {
+		return false
+	}
+	tokens, _ := grammar.Tokenize(raw)
+	m, ok := d.gram.MatchClausePattern(lang, "locative", tokens, d.resolveIn(lang))
 	if !ok {
 		return false
 	}
-	return d.storeLocative(momentID, figure, ground, d.locativeRelationTR())
+	figure, ground := m.Concepts["figure"], m.Concepts["ground"]
+	if figure == nil || ground == nil || figure.ID == ground.ID {
+		return false
+	}
+	if prep := m.Strings["prep"]; prep != "" {
+		return d.storeLocative(momentID, figure, ground, d.prepositionRelation(prep))
+	}
+	return d.storeLocative(momentID, figure, ground, d.locativeRelationCase(lang))
 }
 
-// parseLocativeContainmentTR reads a Turkish general-locative clause ("yaprak ormanda", the leaf
-// in the forest) into its figure and ground: the locative-cased noun (-da/-de) is the ground and
-// the bare noun the figure. The locative case asks containment, so it is the form a "is X in Y"
-// question takes, distinct from the postposition forms (on, under) that state contact. It returns
-// false when the clause is not a two-noun general locative.
-func (d *Daemon) parseLocativeContainmentTR(raw string) (figure, ground *memory.Fragment, ok bool) {
-	tokens, _ := grammar.Tokenize(raw)
-	if len(tokens) != 2 {
-		return nil, nil, false
+// planLocativePolarPattern answers a polar spatial question in any language
+// carrying pat:<lang>:locative:* patterns (such as Turkish "yaprak ormanda mı"
+// or a prepositional question stripped by PolarStrip).
+func (d *Daemon) planLocativePolarPattern(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
 	}
-	groundIdx := -1
-	for i, tok := range tokens {
-		if stem, isLoc := d.gram.LocativeGround("tr", tok); isLoc {
-			if c := d.resolveConcept(stem); c != nil {
-				groundIdx, ground = i, c
-				break
-			}
-		}
-	}
-	if ground == nil {
-		return nil, nil, false
-	}
-	figure = d.resolveConcept(tokens[1-groundIdx])
-	if figure == nil || figure.ID == ground.ID {
-		return nil, nil, false
-	}
-	return figure, ground, true
-}
-
-// planLocativePolarTR answers a Turkish "is X in Y" asked with the locative case ("yaprak ormanda
-// mı"). The locative case asks containment, so the placement chain reads the way the English "is X
-// in Y" reads it: a leaf on a tree that is in the forest is in the forest. It reuses
-// assessProposition (the containment composition) and answerPolar (the locative copula), so the
-// reasoning and the surface are the English path's; only the parse is Turkish. It returns false
-// when the clause is not a Turkish locative question, so the ordinary polar path stands.
-func (d *Daemon) planLocativePolarTR(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "tr" {
+	if !d.gram.HasClausePatterns(lang, "locative") {
 		return "", false
 	}
-	clause, _, ok := polarClause(frame.Lang, raw)
+	clause, _, ok := d.polarClause(lang, raw)
 	if !ok {
 		return "", false
 	}
-	figure, ground, ok := d.parseLocativeContainmentTR(clause)
+	tokens, _ := grammar.Tokenize(clause)
+	m, ok := d.gram.MatchClausePattern(lang, "locative", tokens, d.resolveIn(lang))
 	if !ok {
 		return "", false
 	}
-	rel := d.resolveRelation(containmentPrep)
+	figure, ground := m.Concepts["figure"], m.Concepts["ground"]
+	if figure == nil || ground == nil || figure.ID == ground.ID {
+		return "", false
+	}
+	prep := m.Strings["prep"]
+	if prep == "" {
+		prep = containmentPrep
+	}
+	rel := d.resolveRelation(prep)
 	if rel == nil {
-		// Nothing has ever been placed inside anything, so the chain cannot hold.
-		return upperFirst(d.gram.Word(frame.Lang, "no")) + ".", true
+		return upperFirst(d.gram.Word(lang, "no")) + ".", true
 	}
 	d.noteFocus(figure)
-	belief, conf, supposed, lender := d.assessProposition(figure, containmentPrep, ground)
-	return d.answerPolar(frame.Lang, figure, rel, ground, false, belief, supposed, lender, conf), true
+	belief, conf, supposed, lender := d.assessProposition(figure, prep, ground)
+	return d.answerPolar(lang, figure, rel, ground, false, belief, supposed, lender, conf), true
+}
+
+// locativeRelationCase resolves the relation a bare case-marked locative stands
+// in: the warm locative relation if one was just told, or rel:<lang>:at.
+func (d *Daemon) locativeRelationCase(lang string) *memory.Fragment {
+	if warm := d.warmestRelation(); warm != nil && d.relationIsLocative(warm.ID) {
+		return warm
+	}
+	tpl := "rel:" + lang + ":at"
+	if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
+		return c
+	}
+	c := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "at",
+		Template: tpl, Category: "relation", Limbic: d.chem.Snapshot(), Time: time.Now()}
+	if _, err := d.store.Encode(c); err != nil {
+		fmt.Fprintf(d.out, "locative relation mint error: %v\n", err)
+		return nil
+	}
+	d.nameRelationInTongue(c, "at", lang)
+	return c
 }
 
 // storeLocative writes a locative proposition (the figure at the ground
@@ -542,31 +536,6 @@ func (d *Daemon) prepositionRelation(prep string) *memory.Fragment {
 	}
 	d.nameRelationInTongue(c, prep, "en")
 	d.markLocative(c.ID)
-	return c
-}
-
-// locativeRelationTR resolves the relation a Turkish locative clause stands in:
-// the locative relation warm from a recent telling (so a Turkish place clause spoken
-// right after its English form joins that one relation), or a general Turkish
-// locative concept when none is warm. The general one renders back as the case, not
-// a word, so its English-side lemma is only ever read on a cross-tongue query.
-func (d *Daemon) locativeRelationTR() *memory.Fragment {
-	if warm := d.warmestRelation(); warm != nil && d.relationIsLocative(warm.ID) {
-		return warm
-	}
-	const tpl = "rel:tr:at"
-	if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
-		return c
-	}
-	c := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "at",
-		Template: tpl, Category: "relation", Limbic: d.chem.Snapshot(), Time: time.Now()}
-	if _, err := d.store.Encode(c); err != nil {
-		fmt.Fprintf(d.out, "locative relation mint error: %v\n", err)
-		return nil
-	}
-	// Name it so a later query resolves it by content; resolveRelation keeps only a
-	// relation, so sharing the form with the Turkish horse "at" (a noun) is harmless.
-	d.nameRelationInTongue(c, "at", "tr")
 	return c
 }
 

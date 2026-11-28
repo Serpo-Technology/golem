@@ -74,9 +74,13 @@ func (p *Params) parseCompound(lang, utterance string, question bool, resolve fu
 	// existing single-clause parses.
 	if low == "if so" || low == "what else" || low == "and then" || low == "never mind" ||
 		strings.HasPrefix(low, "suppose ") || strings.Contains(low, "if you know") ||
-		strings.HasPrefix(low, "no,") || strings.HasPrefix(low, "yes,") ||
-		strings.HasPrefix(low, "hayır,") || strings.HasPrefix(low, "evet,") ||
-		strings.HasPrefix(low, "ita,") || strings.HasPrefix(low, "minime,") {
+		strings.HasPrefix(low, "no,") || strings.HasPrefix(low, "yes,") {
+		return Frame{}, false
+	}
+	if yesW := strings.ToLower(p.Word(lang, "yes")); yesW != "" && strings.HasPrefix(low, yesW+",") {
+		return Frame{}, false
+	}
+	if noW := strings.ToLower(p.Word(lang, "no")); noW != "" && strings.HasPrefix(low, noW+",") {
 		return Frame{}, false
 	}
 	toks, q := Tokenize(rawNoMark)
@@ -516,14 +520,25 @@ func (p *Params) splitSeqConnectors(lang, chunk string) []string {
 		if !p.SeqWord(lang, w) {
 			continue
 		}
-		// In Turkish, "X'ten sonra" / "Xdan sonra" is an ablative temporal
-		// postposition ("after X"), never a clause-sequence connector.
-		if lang == "tr" && w == "sonra" && hasTurkishAblative(fields[i-1]) {
-			continue
+		// In postpositional ablative tongues (e.g. Turkish "X'ten sonra" /
+		// "Xdan sonra"), an ablative noun before a temporal postposition is a
+		// temporal qualifier, never a clause-sequence connector.
+		if p.Profile(lang).Adposition == "post" && p.category(lang, w) == catRel {
+			prevTok := cleanToken(strings.ToLower(fields[i-1]))
+			if len(p.AnalyzeFeature(lang, "abl", prevTok)) > 0 {
+				continue
+			}
 		}
 		cut := i
-		if i > start && cleanToken(strings.ToLower(fields[i-1])) == "and" {
-			cut = i - 1
+		coordW := p.Word(lang, "coord")
+		if coordW == "" {
+			coordW = "and"
+		}
+		if i > start {
+			prevW := cleanToken(strings.ToLower(fields[i-1]))
+			if prevW == "and" || prevW == coordW {
+				cut = i - 1
+			}
 		}
 		if cut > start {
 			if seg := strings.TrimSpace(strings.Join(fields[start:cut], " ")); seg != "" {
@@ -548,20 +563,7 @@ func (p *Params) hasQuestionToken(lang string, toks []string) bool {
 		if p.category(lang, tok) == catWh {
 			return true
 		}
-		if lang == "tr" {
-			switch tok {
-			case "mı", "mi", "mu", "mü":
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func hasTurkishAblative(field string) bool {
-	s := strings.ToLower(strings.TrimRight(field, ",;:.!?"))
-	for _, suf := range []string{"'ten", "'tan", "'den", "'dan", "ten", "tan", "den", "dan"} {
-		if len(s) > len(suf) && strings.HasSuffix(s, suf) {
+		if p.IsPolarParticle(lang, tok) {
 			return true
 		}
 	}

@@ -205,11 +205,11 @@ func (p *Params) parse(lang string, tokens []string, question bool, resolve func
 		f.Patient = resolveTerm(standard, resolve)
 		return f
 	}
-	// Turkish marks the comparison's standard by ablative case and drops the copula
-	// ("kedi fareden büyük"), so it is read its own way; the reasoning over the
-	// ordering is the same once the roles are filled.
-	if lang == "tr" {
-		if rel, subject, standard, ask, ok := p.trComparativeParts(tokens); ok {
+	// Postpositional zero-copula tongues mark a comparison standard by ablative case
+	// and ask copular questions with a trailing particle ("kedi fareden büyük",
+	// "kedi bir hayvan mı"); the reasoning is shared once the roles are filled.
+	if pr := p.Profile(lang); pr.Adposition == "post" && pr.CopulaPresent == "zero_3sg" {
+		if rel, subject, standard, ask, ok := p.ablativeComparativeParts(lang, tokens); ok {
 			f.Comparative = true
 			if ask {
 				f.Force = ForceQuestion
@@ -219,11 +219,7 @@ func (p *Params) parse(lang string, tokens []string, question bool, resolve func
 			f.Patient = resolveTerm(standard, resolve)
 			return f
 		}
-		// Turkish drops the copula and asks an is-a with the interrogative particle
-		// ("kedi bir hayvan mı"), a shape verb-medial subject-auxiliary inversion cannot
-		// reach. The subject fills the patient and the predicate the agent, the post-copula
-		// order the is-a planner reads, so the reasoning is the same once the roles are set.
-		if member, category, ok := p.trCopularQuestionParts(tokens); ok {
+		if member, category, ok := p.zeroCopulaQuestionParts(lang, tokens); ok {
 			f.Force = ForceQuestion
 			f.Action = Term{Phrase: "be"}
 			f.Patient = resolveTerm(member, resolve)
@@ -560,8 +556,8 @@ func (p *Params) comprehendComparativeQuestion(lang, utterance string, resolve f
 	tokens, _ := Tokenize(utterance)
 	var rel, subject, standard string
 	var ask, ok bool
-	if lang == "tr" {
-		rel, subject, standard, ask, ok = p.trComparativeParts(tokens)
+	if pr := p.Profile(lang); pr.Adposition == "post" && pr.CopulaPresent == "zero_3sg" {
+		rel, subject, standard, ask, ok = p.ablativeComparativeParts(lang, tokens)
 	} else {
 		rel, subject, standard, ask, ok = p.comparativeParts(lang, tokens)
 	}
@@ -660,8 +656,10 @@ func (p *Params) comparativeParts(lang string, tokens []string) (rel, subject, s
 	// which has no store access to resolve a pole.
 	relStart := than - 1
 	if than-2 > cop {
-		switch tokens[than-2] {
-		case "more", "less":
+		moreW := p.Word(lang, "more")
+		lessW := p.Word(lang, "less")
+		tok := tokens[than-2]
+		if tok == "more" || tok == "less" || (moreW != "" && tok == moreW) || (lessW != "" && tok == lessW) {
 			relStart = than - 2
 		}
 	}
@@ -847,6 +845,45 @@ func (p *Params) Realize(f Frame, chem limbic.State) string {
 	}
 	if f.Lang == "tr" && p.verbFinal("tr") {
 		return p.realizeTurkish(f, chem)
+	}
+	if f.Lang != "" && f.Lang != "en" {
+		if f.Action.Phrase == "know" && f.Negate {
+			if dk := p.Word(f.Lang, "dontknow"); dk != "" {
+				return sentence(dk, ".")
+			}
+		}
+		if f.Action.Phrase == "be" {
+			if cop, ok := p.CopulaPerson(f.Lang, "3sg", f.Negate); ok {
+				subj := f.Agent.Speak()
+				pred := f.Patient.Speak()
+				var parts []string
+				if subj != "" {
+					parts = append(parts, subj)
+				}
+				if p.verbFinal(f.Lang) {
+					if pred != "" {
+						parts = append(parts, pred)
+					}
+					if cop != "" {
+						parts = append(parts, cop)
+					}
+				} else {
+					if cop != "" {
+						parts = append(parts, cop)
+					}
+					if pred != "" {
+						parts = append(parts, pred)
+					}
+				}
+				if len(parts) > 0 {
+					mark := "."
+					if f.Force == ForceQuestion {
+						mark = "?"
+					}
+					return sentence(strings.Join(parts, " "), mark)
+				}
+			}
+		}
 	}
 	var b strings.Builder
 	subject := f.Agent.Speak()

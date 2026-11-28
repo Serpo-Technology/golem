@@ -580,3 +580,89 @@ infl:tr:loc:10	rule|10|harm_low||d~|assim=1|apos=1	tr
 infl:la:acc:10	rule|10|suffix|a|am|cond=a	la
 infl:la:acc:20	rule|20|suffix|us|um|cond=us	la
 infl:la:abl:10	rule|10|suffix|us|o|cond=us	la
+infl:tr:indef:90	rule|90|prefix||bir 	tr
+# Memory-resident spatial prepositions, possession verbs, person-agreeing
+# copulas, polar question markers, and clause patterns.
+prep:en:in	in	en
+prep:en:on	on	en
+prep:en:under	under	en
+prep:la:in	in	la
+prep:la:on	super	la
+prep:la:under	sub	la
+poss:en:have	have	en
+poss:en:own	own	en
+poss:en:possess	possess	en
+cop:en:1sg	am	en
+cop:en:1sg.neg	am not	en
+cop:en:2sg	are	en
+cop:en:2sg.neg	are not	en
+cop:en:1pl	are	en
+cop:en:1pl.neg	are not	en
+cop:en:3sg	is	en
+cop:en:3sg.neg	is not	en
+cop:tr:1sg	-	tr
+cop:tr:1sg.neg	değilim	tr
+cop:tr:2sg	-	tr
+cop:tr:2sg.neg	değilsin	tr
+cop:tr:1pl	-	tr
+cop:tr:1pl.neg	değiliz	tr
+cop:tr:3sg	-	tr
+cop:tr:3sg.neg	değil	tr
+cop:la:1sg	sum	la
+cop:la:1sg.neg	non sum	la
+cop:la:2sg	es	la
+cop:la:2sg.neg	non es	la
+cop:la:1pl	sumus	la
+cop:la:1pl.neg	non sumus	la
+cop:la:3sg	est	la
+cop:la:3sg.neg	non est	la
+qaux:en:did	past	en
+qaux:en:does	pres	en
+qaux:en:do	pres_pro	en
+qpart:tr:mı	mı	tr
+qpart:tr:mi	mi	tr
+qpart:tr:mu	mu	tr
+qpart:tr:mü	mü	tr
+qfused:tr:misin	sen	tr
+qfused:tr:mısın	sen	tr
+qfused:tr:musun	sen	tr
+qfused:tr:müsün	sen	tr
+qfused:tr:misiniz	sen	tr
+qfused:tr:mısınız	sen	tr
+qfused:tr:musunuz	sen	tr
+qfused:tr:müsünüz	sen	tr
+qfused:tr:miyim	ben	tr
+qfused:tr:mıyım	ben	tr
+qfused:tr:muyum	ben	tr
+qfused:tr:müyüm	ben	tr
+qfused:tr:miyiz	biz	tr
+qfused:tr:mıyız	biz	tr
+qfused:tr:muyuz	biz	tr
+qfused:tr:müyüz	biz	tr
+qenclitic:la:ne	ne	la
+pat:tr:locative:post	{figure} {ground:gen} {post:loc}	tr
+pat:tr:locative:case	{figure} {ground:loc}	tr
+pat:tr:locative:say_post	{figure} {ground:gen} {post:loc}	tr
+pat:tr:locative:say	{figure} {ground:loc}	tr
+pat:tr:possession:exist	{owner:gen} {owned:poss3} {exist}	tr
+pat:tr:possession:say	{owner:gen} {owned:poss3} {exist}	tr
+pat:la:locative:prep	{figure} {prep:loc} {ground} {cop}?	la
+pat:la:locative:say	{figure} {prep:loc} {ground} {cop}	la
+surface:en:more	more	en
+surface:en:less	less	en
+surface:en:thing	thing	en
+surface:en:action	action	en
+surface:en:part_of	part of	en
+surface:en:ack_release	All right.	en
+surface:en:nothing_more	I have nothing more to add about it.	en
+surface:tr:more	daha	tr
+surface:tr:thing	şey	tr
+surface:tr:action	eylem	tr
+surface:tr:exist	var	tr
+surface:tr:ack_release	Peki.	tr
+surface:tr:nothing_more	Hakkında ekleyecek başka bir şeyim yok.	tr
+surface:la:cop	est	la
+surface:la:than	quam	la
+surface:la:firstperson	ego	la
+surface:la:addressee	tu	la
+surface:la:firstpersonpl	nos	la

@@ -2961,12 +2961,16 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if lang == "" {
 			if det := d.gram.Detect(req.Content); det != "" {
 				lang = det
-			} else if d.settleTongueFirst() && d.sniffTurkish(req.Content) {
-				// An untagged clause no closed-class token places: the lexicon GOLEM
-				// has grown gets a vote before English is assumed, so a bare Turkish
-				// telling answers in its own tongue. A clause detection already
-				// placed is never second-guessed.
-				lang = "tr"
+			} else if d.settleTongueFirst() {
+				if sniffed := d.sniffTongue(req.Content); sniffed != "" {
+					// An untagged clause no closed-class token places: the lexicon GOLEM
+					// has grown gets a vote before English is assumed, so a bare telling
+					// answers in its own tongue. A clause detection already placed is
+					// never second-guessed.
+					lang = sniffed
+				} else {
+					lang = "en"
+				}
 			} else {
 				lang = "en" // the default tongue when none was detected or tagged
 			}
@@ -2975,10 +2979,12 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if !d.settleTongueFirst() {
 			// The older order, kept so a brain that has not opted in reads as it did.
 			frame = d.gram.ParseHint(req.Content, req.Lang, d.resolveIn(req.Lang))
-			if req.Lang == "" && d.gram.Detect(req.Content) == "" && d.sniffTurkish(req.Content) {
-				frame = d.gram.ParseHint(req.Content, "tr", d.resolveIn("tr"))
-				if frame.Lang == "" {
-					frame.Lang = "tr"
+			if req.Lang == "" && d.gram.Detect(req.Content) == "" {
+				if sniffed := d.sniffTongue(req.Content); sniffed != "" {
+					frame = d.gram.ParseHint(req.Content, sniffed, d.resolveIn(sniffed))
+					if frame.Lang == "" {
+						frame.Lang = sniffed
+					}
 				}
 			}
 		}
@@ -3016,7 +3022,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		// does and excluded. Without this an untagged question misread in another tongue
 		// ("kedi fareyi izler mi" taken as English) would lay its words as company of a
 		// percept that merely lingered warm, a spurious name the night then entrenches.
-		_, _, polar := polarClause(frame.Lang, req.Content)
+		_, _, polar := d.polarClause(frame.Lang, req.Content)
 		declarative := frame.Force == grammar.ForceStatement && !polar
 		// A declarative lays the naming company consolidation later reads; a question or a
 		// command lays none, so its words keep no company with what was warm. The word node
@@ -3029,8 +3035,8 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 			namingAnchors = d.recentNaming(time.Now(), res.FragmentID)
 		}
 		mintLang := req.Lang
-		if mintLang == "" && frame.Lang == "tr" {
-			mintLang = "tr" // a sniffed Turkish clause mints its words in its own tongue, not as English shadows
+		if mintLang == "" && frame.Lang != "" && frame.Lang != "en" {
+			mintLang = frame.Lang // a detected or sniffed clause mints words in its own tongue
 		}
 		// A comparative surface ("buyuk" of "büyük") is a gradable pole named through the
 		// scale block, not a lexeme of its own. Its pole resolves late, in storeComparison,

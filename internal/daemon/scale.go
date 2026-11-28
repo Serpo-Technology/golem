@@ -185,7 +185,12 @@ func (d *Daemon) comparativeToPole(surface, lang string) (pole *memory.Fragment,
 	// every tongue, and it is what dissolves the Latin latinComparativeBase map into graph
 	// overrides. An analytic "more X" / "less X" surface is left to the prefix handling
 	// below (it is the productive inversion, not a suppletive form), so the two do not race.
-	if !strings.HasPrefix(s, "more ") && !strings.HasPrefix(s, "less ") {
+	moreW := strings.ToLower(strings.TrimSpace(d.gram.Word(lang, "more")))
+	lessW := strings.ToLower(strings.TrimSpace(d.gram.Word(lang, "less")))
+	isAnalytic := strings.HasPrefix(s, "more ") || strings.HasPrefix(s, "less ") ||
+		(moreW != "" && strings.HasPrefix(s, moreW+" ")) ||
+		(lessW != "" && strings.HasPrefix(s, lessW+" "))
+	if !isAnalytic {
 		if pole, ok := d.poleByComparativeForm(s, lang); ok {
 			if sid, sok := d.scaleOf(pole); sok {
 				if sg, gok := d.poleSign(pole); gok {
@@ -196,24 +201,23 @@ func (d *Daemon) comparativeToPole(surface, lang string) (pole *memory.Fragment,
 	}
 	flip := false
 	var bases []string
-	switch lang {
-	case "tr":
-		s = strings.TrimSpace(strings.TrimPrefix(s, "daha "))
-		bases = []string{s}
-	case "la":
-		// Latin has no productive rule; a comparative is either a suppletive override (caught
-		// by the reverse lookup above) or the bare adjective, so the surface stands as its own
-		// base with no Go override map.
-		bases = []string{s}
-	default: // en and any tongue whose comparative is analytic or -er suffixed
-		switch {
-		case strings.HasPrefix(s, "more "):
-			bases = []string{strings.TrimSpace(strings.TrimPrefix(s, "more "))}
-		case strings.HasPrefix(s, "less "):
-			bases = []string{strings.TrimSpace(strings.TrimPrefix(s, "less "))}
-			flip = true
-		default:
-			bases = stemComparativeEN(s)
+	switch {
+	case moreW != "" && strings.HasPrefix(s, moreW+" "):
+		bases = []string{strings.TrimSpace(strings.TrimPrefix(s, moreW+" "))}
+	case lessW != "" && strings.HasPrefix(s, lessW+" "):
+		bases = []string{strings.TrimSpace(strings.TrimPrefix(s, lessW+" "))}
+		flip = true
+	case strings.HasPrefix(s, "more "):
+		bases = []string{strings.TrimSpace(strings.TrimPrefix(s, "more "))}
+	case strings.HasPrefix(s, "less "):
+		bases = []string{strings.TrimSpace(strings.TrimPrefix(s, "less "))}
+		flip = true
+	default:
+		bases = append(bases, d.gram.AnalyzeFeature(lang, "comp", s)...)
+		if lang == "en" {
+			bases = append(bases, stemComparativeEN(s)...)
+		} else {
+			bases = append(bases, s)
 		}
 	}
 	for _, base := range bases {
@@ -345,6 +349,14 @@ func (d *Daemon) realizeComparative(pole *memory.Fragment, tongue, feature strin
 	for _, f := range forms {
 		if f.Lang == tongue {
 			return f.Content
+		}
+	}
+	// Memory-resident comparative morphology for languages whose poles are named
+	// in memory without pre-deposited RelComparativeForm overrides.
+	if tongue != "en" && d.conceptNamedIn(pole.ID, tongue) {
+		poleWord := d.conceptName(pole.ID, pole.Content, tongue)
+		if form, ok := d.gram.InflectMemory(tongue, "comp", poleWord); ok && form != "" {
+			return form
 		}
 	}
 	return ""

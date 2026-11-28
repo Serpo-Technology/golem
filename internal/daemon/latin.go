@@ -224,51 +224,6 @@ func (d *Daemon) planLatinIsA(frame grammar.Frame, raw string) (string, bool) {
 	return upperFirst(d.gram.Word("la", "no")) + ", " + memberName + " non est " + catName + ".", true
 }
 
-// latinPrep maps a Latin spatial preposition to the English preposition whose locative
-// relation it shares, so "in mensa" joins the same place relation as "in the table".
-var latinPrep = map[string]string{"in": "in", "sub": "under", "super": "on"}
-
-// latinPrepFor reverses latinPrep for generation: a relation's preposition to its Latin
-// form.
-var latinPrepFor = map[string]string{"in": "in", "under": "sub", "on": "super"}
-
-// comprehendLocativeLA reads a Latin locative clause: a preposition governs the ground
-// and the bare noun is the figure ("rosa in mensa est", the rose is on the table), the
-// copula optional. The preposition resolves to the shared locative relation, so the
-// Latin and English place clauses are one relation. It returns false when the clause
-// carries no spatial preposition, so ordinary handling stands.
-func (d *Daemon) comprehendLocativeLA(raw string, momentID uint64) bool {
-	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(raw)))
-	prepIdx, prep := -1, ""
-	for i, tok := range tokens {
-		if p, ok := latinPrep[tok]; ok {
-			prepIdx, prep = i, p
-			break
-		}
-	}
-	if prepIdx < 0 || prepIdx+1 >= len(tokens) {
-		return false
-	}
-	ground := d.resolveConcept(tokens[prepIdx+1])
-	if ground == nil {
-		return false
-	}
-	var figure *memory.Fragment
-	for i, tok := range tokens {
-		if i == prepIdx || i == prepIdx+1 || tok == "est" {
-			continue
-		}
-		if c := d.resolveConcept(tok); c != nil {
-			figure = c
-			break
-		}
-	}
-	if figure == nil || figure.ID == ground.ID {
-		return false
-	}
-	return d.storeLocative(momentID, figure, ground, d.prepositionRelation(prep))
-}
-
 // planLatinWhere answers "ubi est X" (where is X) by reading the figure's place from
 // the locative relations and speaking it back as a Latin clause. It returns false when
 // the clause asks no "ubi".
