@@ -2,6 +2,7 @@ package grammar
 
 import (
 	_ "embed"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -19,24 +20,45 @@ var seedText string
 // skipped. Every entry enters at full weight, the ceiling the weighted
 // competition in memory bends from.
 func parseSeed() []Param {
-	lines := strings.Split(seedText, "\n")
-	out := make([]Param, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if line == "" || strings.HasPrefix(line, "#") {
+	g, c, _ := ParsePackStrict(seedText)
+	out := make([]Param, 0, len(g)+len(c))
+	out = append(out, g...)
+	out = append(out, c...)
+	return out
+}
+
+// ParsePackStrict parses a TSV language pack (same format as seed.txt:
+// key\tvalue\tlang[\tcategory], skipping blank lines and # comments) into
+// grammar parameters and construction parameters. It returns an error if any
+// non-comment line has fewer than 3 tab-separated columns or an empty key/lang.
+func ParsePackStrict(tsv string) (grammarParams, constructionParams []Param, err error) {
+	lines := strings.Split(tsv, "\n")
+	for idx, raw := range lines {
+		line := strings.TrimRight(raw, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
 		f := strings.SplitN(line, "\t", 4)
 		if len(f) < 3 {
-			continue
+			return nil, nil, fmt.Errorf("line %d: expected at least 3 tab-separated columns (key, value, lang), got %d", idx+1, len(f))
+		}
+		key := strings.TrimSpace(f[0])
+		lang := strings.TrimSpace(f[2])
+		if key == "" || lang == "" {
+			return nil, nil, fmt.Errorf("line %d: key and lang must be non-empty", idx+1)
 		}
 		cat := ""
 		if len(f) == 4 {
-			cat = f[3]
+			cat = strings.TrimSpace(f[3])
 		}
-		out = append(out, Param{Key: f[0], Value: f[1], Lang: f[2], Category: cat, Weight: 1.0})
+		p := Param{Key: key, Value: f[1], Lang: lang, Category: cat, Weight: 1.0}
+		if isConstruction(key) {
+			constructionParams = append(constructionParams, p)
+		} else {
+			grammarParams = append(grammarParams, p)
+		}
 	}
-	return out
+	return grammarParams, constructionParams, nil
 }
 
 var seedOnce = sync.OnceValue(parseSeed)

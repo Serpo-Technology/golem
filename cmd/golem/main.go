@@ -108,6 +108,10 @@ Usage:
                                   induce an inflection rule from examples and
                                   keep it as a fluid weight, e.g. tr past
                                   kovala:kovaladı gel:geldi oku:okudu
+  golem lang [list | load <pack.tsv> | bootstrap <knownLang> <knownUtterance> <newLang> <newUtterance>]
+                                  list loaded languages, load a TSV language
+                                  pack directly into memory, or bootstrap a
+                                  new tongue from a parallel sentence pair
   golem propose <cue>             weigh the actions grounded to a cue and
                                   propose one, or ask when it is ambiguous
   golem approve                   approve the pending proposal
@@ -479,6 +483,51 @@ func main() {
 		}
 		call(home, wire.Request{Cmd: "teach", Content: args[1], Command: strings.Join(args[2:], " ")})
 		fmt.Printf("grounded %q -> %q\n", args[1], strings.Join(args[2:], " "))
+
+	case "lang":
+		if len(args) < 2 || args[1] == "list" {
+			resp := call(home, wire.Request{Cmd: "lang", Arg: "list"})
+			fmt.Println(resp.Say)
+			return
+		}
+		switch args[1] {
+		case "load":
+			if len(args) != 3 {
+				fail(fmt.Errorf("usage: golem lang load <pack.tsv>"))
+			}
+			data, err := os.ReadFile(args[2])
+			if err != nil {
+				fail(err)
+			}
+			req := wire.Request{Cmd: "lang", Arg: "load", Content: string(data)}
+			if priv, err := authkey.PrivateFromEnv(); err == nil {
+				if err := wire.SignRequest(priv, &req); err != nil {
+					fail(err)
+				}
+			}
+			resp := call(home, req)
+			fmt.Println(resp.Say)
+		case "bootstrap":
+			if len(args) != 6 {
+				fail(fmt.Errorf("usage: golem lang bootstrap <knownLang> <knownUtterance> <newLang> <newUtterance>"))
+			}
+			req := wire.Request{
+				Cmd:     "lang",
+				Arg:     "bootstrap",
+				Lang:    args[2] + ":" + args[4],
+				Content: args[3],
+				Command: args[5],
+			}
+			if priv, err := authkey.PrivateFromEnv(); err == nil {
+				if err := wire.SignRequest(priv, &req); err != nil {
+					fail(err)
+				}
+			}
+			resp := call(home, req)
+			fmt.Println(resp.Say)
+		default:
+			fail(fmt.Errorf("usage: golem lang [list | load <pack.tsv> | bootstrap <knownLang> <knownUtterance> <newLang> <newUtterance>]"))
+		}
 
 	case "propose":
 		if len(args) < 2 {

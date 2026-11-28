@@ -3381,6 +3381,39 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		d.teach(req.Content, req.Command, time.Now())
 		return wire.Response{OK: true}, false, false
 
+	case "lang":
+		switch strings.ToLower(strings.TrimSpace(req.Arg)) {
+		case "", "list":
+			return wire.Response{OK: true, Say: strings.Join(d.gram.Languages(), ", ")}, false, false
+		case "load":
+			if d.reqPrincipal.peerSource != "" || (!d.reqPrincipal.local && !d.reqPrincipal.architectSigned) {
+				return wire.Response{Error: "loading a language pack requires architect authority"}, false, false
+			}
+			n, langs, err := d.LoadLanguagePack(req.Content)
+			if err != nil {
+				return wire.Response{Error: err.Error()}, false, false
+			}
+			if err := d.store.Audit(time.Now().Unix(), "lang-load", strings.Join(langs, ","), fmt.Sprintf("%d entries", n)); err != nil {
+				fmt.Fprintf(d.out, "audit write failed: %v\n", err)
+			}
+			return wire.Response{OK: true, Say: fmt.Sprintf("loaded %d grammar entries for %s", n, strings.Join(langs, ", "))}, false, false
+		case "bootstrap":
+			if d.reqPrincipal.peerSource != "" || (!d.reqPrincipal.local && !d.reqPrincipal.architectSigned) {
+				return wire.Response{Error: "bootstrapping a language requires architect authority"}, false, false
+			}
+			knownLang, newLang, ok := strings.Cut(req.Lang, ":")
+			if !ok || knownLang == "" || newLang == "" {
+				return wire.Response{Error: "lang bootstrap needs lang formatted as knownLang:newLang"}, false, false
+			}
+			bound, err := d.BootstrapLanguagePair(knownLang, req.Content, newLang, req.Command)
+			if err != nil {
+				return wire.Response{Error: err.Error()}, false, false
+			}
+			return wire.Response{OK: true, Say: fmt.Sprintf("bootstrapped %s from %s (%d words bound)", newLang, knownLang, bound)}, false, false
+		default:
+			return wire.Response{Error: fmt.Sprintf("unknown lang subcommand %q (expected list, load, or bootstrap)", req.Arg)}, false, false
+		}
+
 	case "propose":
 		if req.Content == "" {
 			return wire.Response{Error: "propose needs a cue"}, false, false

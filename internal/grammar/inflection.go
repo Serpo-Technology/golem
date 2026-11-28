@@ -346,3 +346,214 @@ func InduceInflection(pairs [][2]string) (string, bool) {
 	}
 	return rule.encode(), true
 }
+
+// InduceMorphRules generalizes inflection induction to prefixes, circumfixes,
+// conditional suffix classes (such as Romance -ar/-er/-ir verb paradigms or
+// English -y/-ies vs -s plurals), and irregular exceptions. Every emitted rule
+// is verified by running applyMorphRule forward over the training examples.
+func InduceMorphRules(feature string, pairs [][2]string) (rules []string, irregs [][2]string, ok bool) {
+	if len(pairs) == 0 {
+		return nil, nil, false
+	}
+	// 1. Single suffix or harmonic suffix rule.
+	if encoded, fits := InduceInflection(pairs); fits {
+		return []string{encoded}, nil, true
+	}
+	// 2. Single prefix rule (shared suffix, uniform prefix edit).
+	if enc, fits := inducePrefixRule(pairs); fits {
+		return []string{enc}, nil, true
+	}
+	// 3. Single circumfix rule (e.g. German past participle ge-...-t).
+	if enc, fits := induceCircumfixRule(pairs); fits {
+		return []string{enc}, nil, true
+	}
+	// 4. Conditional suffix classes + irregular exceptions.
+	return induceConditionalSuffixRules(feature, pairs)
+}
+
+func inducePrefixRule(pairs [][2]string) (string, bool) {
+	if len(pairs) == 0 {
+		return "", false
+	}
+	var del, add string
+	for i, pair := range pairs {
+		base, infl := pair[0], pair[1]
+		if base == "" || infl == "" {
+			return "", false
+		}
+		suf := []rune(runeSuffix(base, infl))
+		if len(suf) == 0 {
+			return "", false
+		}
+		br, ir := []rune(base), []rune(infl)
+		d := string(br[:len(br)-len(suf)])
+		a := string(ir[:len(ir)-len(suf)])
+		if i == 0 {
+			del, add = d, a
+		} else if d != del || a != add {
+			return "", false
+		}
+	}
+	if add == "" && del == "" {
+		return "", false
+	}
+	mr := MorphRule{Priority: 50, Kind: "prefix", Del: del, Add: add}
+	pr := defaultProfile(false)
+	for _, pair := range pairs {
+		if out, ok := applyMorphRule(mr, pr, pair[0]); !ok || out != pair[1] {
+			return "", false
+		}
+	}
+	return "rule|50|prefix|" + del + "|" + add, true
+}
+
+func induceCircumfixRule(pairs [][2]string) (string, bool) {
+	if len(pairs) < 2 {
+		return "", false
+	}
+	// Find shared added prefix and shared stem-edit suffix across all pairs.
+	var pre, del, suf string
+	for i, pair := range pairs {
+		base, infl := pair[0], pair[1]
+		if base == "" || infl == "" {
+			return "", false
+		}
+		// Locate the longest base stem (after dropping up to 2 trailing runes) inside infl.
+		found := false
+		br := []rune(base)
+		for drop := 0; drop <= 2 && drop < len(br); drop++ {
+			stem := string(br[:len(br)-drop])
+			if idx := strings.Index(infl, stem); idx > 0 {
+				p := infl[:idx]
+				s := infl[idx+len(stem):]
+				d := string(br[len(br)-drop:])
+				if s == "" {
+					continue
+				}
+				if i == 0 {
+					pre, del, suf = p, d, s
+					found = true
+					break
+				}
+				if p == pre && d == del && s == suf {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return "", false
+		}
+	}
+	if pre == "" || suf == "" {
+		return "", false
+	}
+	mr := MorphRule{Priority: 50, Kind: "circumfix", Del: del, Add: pre + "~" + suf}
+	pr := defaultProfile(false)
+	for _, pair := range pairs {
+		if out, ok := applyMorphRule(mr, pr, pair[0]); !ok || out != pair[1] {
+			return "", false
+		}
+	}
+	return "rule|50|circumfix|" + del + "|" + pre + "~" + suf, true
+}
+
+func induceConditionalSuffixRules(feature string, pairs [][2]string) (rules []string, irregs [][2]string, ok bool) {
+	if len(pairs) < 2 {
+		return nil, nil, false
+	}
+	type editKey struct{ del, add string }
+	groups := map[editKey][][2]string{}
+	var order []editKey
+	for _, pair := range pairs {
+		base, infl := pair[0], pair[1]
+		if base == "" || infl == "" {
+			return nil, nil, false
+		}
+		p := []rune(runePrefix(base, infl))
+		d := string([]rune(base)[len(p):])
+		a := string([]rune(infl)[len(p):])
+		k := editKey{del: d, add: a}
+		if _, seen := groups[k]; !seen {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], pair)
+	}
+	// Identify classes with >= 2 supporting examples; singletons become irregular
+	// exceptions if at least one productive class exists.
+	var productive []editKey
+	for _, k := range order {
+		if len(groups[k]) >= 2 {
+			productive = append(productive, k)
+		} else {
+			irregs = append(irregs, groups[k]...)
+		}
+	}
+	if len(productive) == 0 {
+		return nil, nil, false
+	}
+	// Build a rule per productive class: if del != "" use cond=<del>, else fall
+	// back to default priority 90 when unconditional.
+	var compiled []MorphRule
+	prio := 10
+	for _, k := range productive {
+		mr := MorphRule{Feature: feature, Kind: "suffix", Del: k.del, Add: k.add}
+		if k.del != "" {
+			mr.Priority = prio
+			mr.CondSuffix = []string{k.del}
+			prio += 10
+		} else {
+			mr.Priority = 90
+		}
+		compiled = append(compiled, mr)
+	}
+	// Verify every pair in productive groups is reproduced cleanly by the ordered
+	// cascade; any pair colliding with a higher-priority rule is demoted to irreg.
+	pr := defaultProfile(false)
+	var finalIrregs [][2]string
+	finalIrregs = append(finalIrregs, irregs...)
+	for _, k := range productive {
+		for _, pair := range groups[k] {
+			matched := false
+			for _, mr := range compiled {
+				if out, ok := applyMorphRule(mr, pr, pair[0]); ok {
+					matched = (out == pair[1])
+					break
+				}
+			}
+			if !matched {
+				finalIrregs = append(finalIrregs, pair)
+			}
+		}
+	}
+	for _, mr := range compiled {
+		enc := "rule|" + itoa(mr.Priority) + "|suffix|" + mr.Del + "|" + mr.Add
+		if len(mr.CondSuffix) > 0 {
+			enc += "|cond=" + strings.Join(mr.CondSuffix, ",")
+		}
+		rules = append(rules, enc)
+	}
+	return rules, finalIrregs, len(rules) > 0
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

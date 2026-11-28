@@ -533,11 +533,37 @@ func (d *Daemon) teachInflection(lang, feature string, pairs [][2]string) error 
 	if strings.ContainsAny(feature, " :") {
 		return fmt.Errorf("a feature is one word, not %q", feature)
 	}
-	value, ok := grammar.InduceInflection(pairs)
-	if !ok {
-		return fmt.Errorf("no single inflection rule fits these examples")
+	if value, ok := grammar.InduceInflection(pairs); ok {
+		key := "infl:" + lang + ":" + feature
+		if err := d.upsertInflectionNode(key, value, lang); err != nil {
+			return err
+		}
+		return d.recompileGrammar()
 	}
-	key := "infl:" + lang + ":" + feature
+	rules, irregs, ok := grammar.InduceMorphRules(feature, pairs)
+	if !ok {
+		return fmt.Errorf("no inflection rule fits these examples")
+	}
+	for i, val := range rules {
+		prio := (i + 1) * 10
+		if strings.HasPrefix(val, "rule|90|") {
+			prio = 90
+		}
+		key := fmt.Sprintf("infl:%s:%s:%d", lang, feature, prio)
+		if err := d.upsertInflectionNode(key, val, lang); err != nil {
+			return err
+		}
+	}
+	for _, irr := range irregs {
+		key := fmt.Sprintf("irreg:%s:%s:%s", lang, feature, irr[0])
+		if err := d.upsertInflectionNode(key, irr[1], lang); err != nil {
+			return err
+		}
+	}
+	return d.recompileGrammar()
+}
+
+func (d *Daemon) upsertInflectionNode(key, value, lang string) error {
 	nodes, err := d.store.NodesByKind(memory.KindGrammar)
 	if err != nil {
 		return err
@@ -548,7 +574,7 @@ func (d *Daemon) teachInflection(lang, feature string, pairs [][2]string) error 
 				return err
 			}
 			d.event(events.Event{Ev: "grammar", ID: n.ID, Tpl: key, Weight: n.Weight})
-			return d.recompileGrammar()
+			return nil
 		}
 	}
 	node := &memory.Fragment{
@@ -567,7 +593,7 @@ func (d *Daemon) teachInflection(lang, feature string, pairs [][2]string) error 
 		return err
 	}
 	d.event(events.Event{Ev: "grammar", ID: id, Tpl: key, Weight: taughtConstructionWeight})
-	return d.recompileGrammar()
+	return nil
 }
 
 // parseInflectPairs reads the "base:inflected" examples a teaching carries into the pairs the
