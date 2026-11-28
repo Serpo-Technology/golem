@@ -1118,6 +1118,13 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// "Run procedure for service api" / "Execute procedure ...": architect-only
+	// verified multi-step operational execution with state checks, ACC veto,
+	// allowlist/denylist gates, effector claims, and automatic rollback.
+	if ans, ok := d.planRunProcedure(frame, raw, momentID); ok {
+		return ans, nil
+	}
+
 	// "How do you patch service api?" / "What do you do if the disk is full?":
 	// recall a stored procedure or conditional rule from the graph before the
 	// multi-hop and open question paths run. Declines when no procedure matches.

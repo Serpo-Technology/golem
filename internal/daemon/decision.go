@@ -86,7 +86,7 @@ func commandOf(f *memory.Fragment) (string, bool) {
 func (d *Daemon) decide(cue string) (Decision, error) {
 	dec := Decision{Cue: cue, CueTemplate: attention.Normalize(cue)}
 
-	anchors, err := d.store.Recall(cue, 5)
+	anchors, err := d.store.Recall(cue, 16)
 	if err != nil || len(anchors) == 0 {
 		return dec, err
 	}
@@ -94,8 +94,9 @@ func (d *Daemon) decide(cue string) (Decision, error) {
 	for _, a := range anchors {
 		// Untrusted perception never anchors the grounding of an
 		// action: a fetched page that mentions the cue must not lend
-		// its neighborhood to the decision.
-		if d.cfg.Untrusted(a.Channel) {
+		// its neighborhood to the decision. Stored procedure steps are
+		// structural plans rather than grounded cue-action moments.
+		if d.cfg.Untrusted(a.Channel) || a.Channel == procedureChannel {
 			continue
 		}
 		ids = append(ids, a.ID)
