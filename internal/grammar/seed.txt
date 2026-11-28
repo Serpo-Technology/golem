@@ -52,7 +52,7 @@ fw:en:means	means	en	speech
 fw:en:much	much	en	cnt
 fw:en:my	my	en	det
 fw:en:never	never	en	neg
-fw:en:next	next	en	fn
+fw:en:next	next	en	fn:seq
 fw:en:no	no	en	neg
 fw:en:not	not	en	neg
 fw:en:now	now	en	fn
@@ -78,7 +78,7 @@ fw:en:tells	tells	en	speech
 fw:en:that	that	en	pro
 fw:en:the	the	en	det
 fw:en:them	them	en	pro
-fw:en:then	then	en	fn
+fw:en:then	then	en	fn:seq
 fw:en:they	they	en	pro
 fw:en:this	this	en	pro
 fw:en:tidy	tidy	en	imp
@@ -193,9 +193,21 @@ fw:la:confido	confido	la	speech
 fw:la:dubito	dubito	la	speech
 fw:la:credo	credo	la	speech
 fw:en:am	am	en	cop
-fw:en:because	because	en	fn
-fw:tr:çünkü	çünkü	tr	fn
-fw:la:quia	quia	la	fn
+fw:en:if	if	en	fn:cond
+fw:en:unless	unless	en	fn:unless
+fw:en:therefore	therefore	en	fn:effect
+fw:en:so	so	en	fn:effect
+fw:en:otherwise	otherwise	en	fn:fallback
+fw:tr:eğer	eğer	tr	fn:cond
+fw:tr:dolayısıyla	dolayısıyla	tr	fn:effect
+fw:tr:yoksa	yoksa	tr	fn:fallback
+fw:la:si	si	la	fn:cond
+fw:la:ergo	ergo	la	fn:effect
+fw:la:deinde	deinde	la	fn:seq
+fw:la:aliter	aliter	la	fn:fallback
+fw:en:because	because	en	fn:cause
+fw:tr:çünkü	çünkü	tr	fn:cause
+fw:la:quia	quia	la	fn:cause
 fw:tr:kimsin	kimsin	tr	wh
 fw:tr:kimim	kimim	tr	wh
 fw:en:hello	hello	en	speech
@@ -498,3 +510,15 @@ surface:en:contrast	but	en
 surface:tr:contrast	ama	tr
 surface:en:addition	also	en
 surface:tr:addition	ayrıca	tr
+surface:tr:if	eğer	tr
+surface:la:if	si	la
+surface:en:unless	unless	en
+surface:en:then	then	en
+surface:tr:then	sonra	tr
+surface:la:then	deinde	la
+surface:en:therefore	therefore	en
+surface:tr:therefore	dolayısıyla	tr
+surface:la:therefore	ergo	la
+surface:en:otherwise	otherwise	en
+surface:tr:otherwise	yoksa	tr
+surface:la:otherwise	aliter	la

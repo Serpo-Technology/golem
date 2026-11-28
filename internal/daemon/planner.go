@@ -1112,6 +1112,13 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// "How do you patch service api?" / "What do you do if the disk is full?":
+	// recall a stored procedure or conditional rule from the graph before the
+	// multi-hop and open question paths run. Declines when no procedure matches.
+	if ans, ok := d.planProcedureRecall(frame, raw); ok {
+		return ans, nil
+	}
+
 	// "Who chased what the dog chased": a nested question, the inner clause resolved
 	// first and its answer fed into the outer, composing two relational hops.
 	if ans, ok := d.planMultiHop(frame, raw); ok {
@@ -1166,6 +1173,13 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// Both propositions are taught and the cause laid between them, before the
 	// statement path would read the whole compound as one garbled clause.
 	if ans, ok := d.planBecause(frame, raw, momentID); ok {
+		return ans, nil
+	}
+
+	// Multi-step procedures, conditionals, causal/effect rules, and fallback
+	// branches: store their ordered steps, preconditions, causes, and fallbacks
+	// as inspectable graph edges before single-clause statement/command paths.
+	if ans, ok := d.planCompound(frame, raw, momentID); ok {
 		return ans, nil
 	}
 

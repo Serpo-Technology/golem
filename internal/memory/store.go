@@ -396,17 +396,19 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 		spared = append(spared, RelOstends)
 	}
 	if spareSemantic {
-		spared = append(spared, RelAgent, RelPatient, RelToldIsA)
+		spared = append(spared, RelAgent, RelPatient, RelToldIsA, RelPrecondition, RelStep, RelFallback, RelCause)
 	}
 	holes := "rel <> ?" + strings.Repeat(" AND rel <> ?", len(spared)-1)
 	args := append(append([]any{linkNightlyKeep}, spared...), KindCodeNode, KindCodeNode)
 	extra := ""
 	if spareSemantic {
-		// During consolidated sleep, also spare explicit denials and the grounds
-		// edges of live propositions and scale comparisons so taught facts keep
-		// their earned confidence across domains without inflating low-trust weights.
+		// During consolidated sleep, also spare explicit denials, step-to-step
+		// procedure ordering links, and the grounds edges of live propositions
+		// and scale comparisons so taught facts and procedures keep their
+		// earned confidence across domains without inflating low-trust weights.
 		extra = `
 		AND rel NOT LIKE 'deny:%'
+		AND NOT (rel = ? AND from_id IN (SELECT to_id FROM links WHERE rel = ?))
 		AND NOT (rel = ?
 			AND from_id IN (
 				SELECT id FROM fragments WHERE kind = ? AND category = 'relation'
@@ -414,7 +416,7 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 				SELECT to_id FROM links WHERE rel = ?
 			)
 			AND to_id IN (SELECT from_id FROM links WHERE rel IN (?, ?)))`
-		args = append(args, RelGrounds, KindConcept, RelScale, RelAgent, RelPatient)
+		args = append(args, RelSuccessor, RelStep, RelGrounds, KindConcept, RelScale, RelAgent, RelPatient)
 	}
 	if _, err := ex.Exec(`UPDATE links SET weight = weight * ?
 		WHERE `+holes+`
@@ -1351,6 +1353,24 @@ func chunkIDs(ids []uint64) [][]uint64 {
 // AllLinks returns the whole association graph, for export.
 func (s *Store) AllLinks() ([]LinkEdge, error) {
 	rows, err := s.db.Query(`SELECT from_id, to_id, rel, weight FROM links`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LinkEdge
+	for rows.Next() {
+		var e LinkEdge
+		if err := rows.Scan(&e.From, &e.To, &e.Rel, &e.Weight); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// LinksByRel returns every link carrying the given relation.
+func (s *Store) LinksByRel(rel string) ([]LinkEdge, error) {
+	rows, err := s.db.Query(`SELECT from_id, to_id, rel, weight FROM links WHERE rel = ?`, rel)
 	if err != nil {
 		return nil, err
 	}

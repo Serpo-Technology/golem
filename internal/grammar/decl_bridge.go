@@ -350,6 +350,9 @@ func coordNode(coord string, items []*GenNode) *GenNode {
 // was / were, the Turkish -DIr) from grammar data. chem is taken to match Realize's signature;
 // the copula reads none.
 func (p *Params) RealizeDecl(f Frame, chem limbic.State) (string, bool) {
+	if f.IsCompound() {
+		return "", false
+	}
 	p = p.get()
 	lang := f.Lang
 	if lang == "" {

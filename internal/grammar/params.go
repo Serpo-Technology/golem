@@ -319,8 +319,94 @@ func (p *Params) TopicPrep(lang, form string) bool {
 // accessor reads the refinement.
 func (p *Params) CauseWord(lang, form string) bool {
 	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
 	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
 		return spec == "cause"
+	}
+	if w := p.Word(lang, "because"); w != "" && strings.EqualFold(w, form) {
+		return true
+	}
+	return false
+}
+
+// CondWord reports whether a form introduces a positive conditional clause
+// ("if", "eğer", "si").
+func (p *Params) CondWord(lang, form string) bool {
+	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
+		return spec == "cond"
+	}
+	if w := p.Word(lang, "if"); w != "" && strings.EqualFold(w, form) {
+		return true
+	}
+	return false
+}
+
+// UnlessWord reports whether a form introduces a negated conditional clause
+// ("unless").
+func (p *Params) UnlessWord(lang, form string) bool {
+	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
+		return spec == "unless"
+	}
+	if w := p.Word(lang, "unless"); w != "" && strings.EqualFold(w, form) {
+		return true
+	}
+	return false
+}
+
+// EffectWord reports whether a form joins a cause to its effect ("so",
+// "therefore", "dolayısıyla", "ergo").
+func (p *Params) EffectWord(lang, form string) bool {
+	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
+		return spec == "effect"
+	}
+	if w := p.Word(lang, "therefore"); w != "" && strings.EqualFold(w, form) {
+		return true
+	}
+	return false
+}
+
+// SeqWord reports whether a form sequences procedural steps ("then", "next",
+// "deinde").
+func (p *Params) SeqWord(lang, form string) bool {
+	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
+		return spec == "seq"
+	}
+	if w := p.Word(lang, "then"); w != "" && strings.EqualFold(w, form) {
+		return true
+	}
+	return false
+}
+
+// FallbackWord reports whether a form introduces a recovery or else branch
+// ("otherwise", "yoksa", "aliter").
+func (p *Params) FallbackWord(lang, form string) bool {
+	p = p.get()
+	if lang == "" {
+		lang = "en"
+	}
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
+		return spec == "fallback"
+	}
+	if w := p.Word(lang, "otherwise"); w != "" && strings.EqualFold(w, form) {
+		return true
 	}
 	return false
 }

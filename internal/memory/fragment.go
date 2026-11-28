@@ -156,6 +156,16 @@ const (
 	// to its told reason. It is a telling like any other, defeasible and decaying,
 	// never a grounded causal model.
 	RelCause = "cause"
+	// RelPrecondition links a procedure or rule moment to its guard condition
+	// moment ("if the disk is full, ..." or "unless the service is healthy, ...").
+	RelPrecondition = "precondition"
+	// RelStep links a compound procedure moment to each ordered step moment;
+	// adjacent steps also link forward via RelSuccessor so the execution order
+	// reads straight off the graph.
+	RelStep = "step"
+	// RelFallback links a procedure or guarded action moment to its fallback or
+	// rollback branch moment ("..., otherwise roll back the patch").
+	RelFallback = "fallback"
 	// RelValue links a computed fact to the number its computation evaluated to,
 	// the result half of "6 + 7 = 13" held apart from the operand roles so the
 	// value reads off the fact directly.

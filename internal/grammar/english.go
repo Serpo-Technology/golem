@@ -114,6 +114,9 @@ func (p *Params) ParseHint(utterance, fallback string, resolve func(string) *mem
 	if lang == "" {
 		lang = "en"
 	}
+	if f, ok := p.parseCompound(lang, utterance, question, resolve); ok {
+		return f
+	}
 	return p.parse(lang, tokens, question, resolve)
 }
 
@@ -832,6 +835,9 @@ func RealizeDecl(f Frame, chem limbic.State) (string, bool) {
 // that declines. The frame's language picks the parameter setting; the chemistry reads the same.
 func (p *Params) Realize(f Frame, chem limbic.State) string {
 	p = p.get()
+	if s, ok := p.RealizeCompound(f, chem); ok {
+		return s
+	}
 	if f.Lang == "tr" && p.verbFinal("tr") {
 		return p.realizeTurkish(f, chem)
 	}

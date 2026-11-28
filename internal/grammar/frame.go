@@ -48,11 +48,25 @@ func (t Term) Speak() string {
 	return t.Phrase
 }
 
+// ClauseRel names how a compound frame composes its sub-clauses.
+type ClauseRel string
+
+const (
+	ClauseNone      ClauseRel = ""
+	ClauseSequence  ClauseRel = "sequence"  // ordered procedural steps ("drain connections, stop api, patch it, verify health")
+	ClauseCondition ClauseRel = "condition" // precondition guarding main clause ("if the disk is full, restart nginx")
+	ClauseCause     ClauseRel = "cause"     // main clause explained by Cause ("the service crashed because the disk is full")
+	ClauseEffect    ClauseRel = "effect"    // Cause leading to main clause ("the disk is full, so restart nginx")
+	ClauseFallback  ClauseRel = "fallback"  // main clause guarded by Fallback ("verify health, otherwise roll back")
+)
+
 // Frame is the concept-frame: the small typed structure the parser fills
 // and the realizer reads, the interface both halves of the grammar
 // share. Thematic roles hold concepts where grounding found them; the
 // temporal qualifier carries "what follows X" shapes; Unknown keeps the
-// words that resolved to nothing.
+// words that resolved to nothing. Compound utterances compose sub-frames
+// via Clause, Cond, Cause, Steps, and Fallback while single clauses leave
+// those empty.
 type Frame struct {
 	Force       Force
 	Lang        string      // the language the utterance arrived in; answers go back the same way
@@ -63,6 +77,8 @@ type Frame struct {
 	Agent       Term        // who or what the clause is about
 	Action      Term        // the predicate; for innate verbs only Phrase is set
 	Patient     Term        // what is acted on or asked about
+	Target      Term        // explicit target entity of a procedural or operational clause ("service api", "nginx")
+	Raw         string      // trimmed source text of a sub-clause or procedural step
 	Quals       []Qualifier // temporal adjuncts in spoken order; "after X and before Y" is two
 	Sort        string      // sortal restriction from "which command": the kind of answer asked for
 	SortPl      bool        // the sortal was plural, inviting more than one answer
@@ -83,7 +99,31 @@ type Frame struct {
 	ProType     string      // the pro-form's animacy preference: animate, inanimate, or empty
 	Alt         bool        // "the other one": resolve past the warmest referent
 	Again       bool        // repetition was requested
+	Clause      ClauseRel   // composition relation when the frame spans multiple clauses
+	Cond        *Frame      // precondition clause ("if X, ..." / "unless X, ...")
+	Unless      bool        // true when Cond was introduced by a negative conditional ("unless X, ...")
+	Cause       *Frame      // causal clause ("... because Y" or "Y, so ...")
+	Steps       []Frame     // ordered steps in a procedural or sequential clause
+	Fallback    *Frame      // recovery or else branch ("..., otherwise roll back")
 	Unknown     []string
+}
+
+// IsCompound reports whether the frame carries multi-clause, conditional,
+// causal, or procedural composition beyond a single flat clause.
+func (f Frame) IsCompound() bool {
+	return f.Clause != ClauseNone || f.Cond != nil || f.Cause != nil || len(f.Steps) > 0 || f.Fallback != nil
+}
+
+// TargetEntity returns the primary entity a procedural or action clause acts
+// on, preferring Target, then Patient, then Agent.
+func (f Frame) TargetEntity() Term {
+	if !f.Target.Empty() {
+		return f.Target
+	}
+	if !f.Patient.Empty() {
+		return f.Patient
+	}
+	return f.Agent
 }
 
 // Qualifier is one temporal adjunct: a relator and the anchor it

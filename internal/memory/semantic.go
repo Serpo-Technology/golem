@@ -218,6 +218,27 @@ func replaySemanticCoreTx(ex sqlExecer, groundsWeight, protoFloor float64) (int,
 	if n, err := res.RowsAffected(); err == nil {
 		total += n
 	}
+	// Refresh episodic moments that anchor a live compound procedure, condition,
+	// or fallback rule so learned operational sequences and conditionals survive
+	// across sleep cycles.
+	res, err = ex.Exec(`UPDATE fragments
+		SET weight = ?
+		WHERE kind = ?
+		  AND weight < ?
+		  AND submass = 0
+		  AND (
+			id IN (SELECT from_id FROM links WHERE rel IN (?, ?, ?))
+			OR id IN (SELECT to_id FROM links WHERE rel IN (?, ?, ?))
+		  )`,
+		protoFloor, KindEpisodic, protoFloor,
+		RelStep, RelPrecondition, RelFallback,
+		RelStep, RelPrecondition, RelFallback)
+	if err != nil {
+		return int(total), err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
 	return int(total), nil
 }
 

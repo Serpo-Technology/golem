@@ -35,6 +35,16 @@ func (d *Daemon) replay(since time.Time) (moments, woven int) {
 		fmt.Fprintf(d.out, "replay error: %v\n", err)
 		return 0, 0
 	}
+	// Structural procedure sub-nodes carry their own explicit step/precondition/
+	// fallback edges and must not be re-ordered by hippocampal dream replay.
+	filtered := frags[:0]
+	for _, f := range frags {
+		if f.Channel == procedureChannel {
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	frags = filtered
 	sort.Slice(frags, func(i, j int) bool { return frags[i].Time.Before(frags[j].Time) })
 	for i, f := range frags {
 		fan := 0
