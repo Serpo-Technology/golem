@@ -734,14 +734,57 @@ func (d *Daemon) growAbstractions() (born int) {
 		// members are chosen by company alone, and it is exactly those words (a circle, a
 		// rectangle, an idea) whose rungs hand a firm membership to everything beneath them.
 		if d.cfg.OstensiveCoreEnabled {
+			// Drop self-groundings and reverse-hierarchy cycles before applying
+			// the coverage filter: if an existing class c is already grounded by
+			// target (e.g., thing already grounds living or plant), c must never
+			// ground target back into a mutual cycle.
+			if c != nil {
+				acyclic := core[:0]
+				for _, cs := range core {
+					if cs.concept == c.ID {
+						continue
+					}
+					if abstractMember[cs.concept] && d.isA(c.ID, cs.concept) {
+						continue
+					}
+					acyclic = append(acyclic, cs)
+				}
+				core = acyclic
+			}
 			// A pure second-order category is taught directly over classes via
-			// class-addressed attention grounding (zero concrete percepts in its
-			// core, and at least absRefreshFloor abstract members backed by
-			// direct word-to-class links). Its members ARE those classes rather
-			// than their underlying percepts, so skip the first-order percept
-			// coverage filter that would otherwise demand every percept beneath
-			// those classes appear in core too.
-			pureSecondOrder := len(core) >= absRefreshFloor
+			// bare-word class-addressed attention grounding (never shown concrete
+			// percepts of its own, zero concrete percepts in its core, and at
+			// least absRefreshFloor abstract members backed by direct
+			// word-to-class links). Its members ARE those classes rather than
+			// their underlying percepts, so skip the first-order percept coverage
+			// filter that would otherwise demand every percept beneath those
+			// classes appear in core too.
+			pureSecondOrder := !ostensive && len(core) >= absRefreshFloor
+			if pureSecondOrder && c != nil {
+				if idx := d.absIdx; idx != nil {
+					for toID := range idx.absGrounds[c.ID] {
+						if f := idx.conceptByID[toID]; f != nil {
+							if _, isAbs := abstractionLemma(f.Template); !isAbs {
+								pureSecondOrder = false
+								break
+							}
+						}
+					}
+				} else if edges, err := d.store.LinksFromRel([]uint64{c.ID}, memory.RelGrounds); err == nil && len(edges) > 0 {
+					ids := make([]uint64, 0, len(edges))
+					for _, e := range edges {
+						ids = append(ids, e.To)
+					}
+					if frs, err := d.store.FragmentsByIDs(ids); err == nil {
+						for _, f := range frs {
+							if _, isAbs := abstractionLemma(f.Template); !isAbs {
+								pureSecondOrder = false
+								break
+							}
+						}
+					}
+				}
+			}
 			directClasses := directClassByWord[w.ID]
 			for _, cs := range core {
 				if !abstractMember[cs.concept] || !directClasses[cs.concept] {

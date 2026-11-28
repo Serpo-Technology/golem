@@ -812,6 +812,19 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 		}
 		return spans, ok
 	case len(anchors) == 1:
+		// Verb-medial with a bare subject before the verb and a single determiner
+		// opening the object or predicate ("toronto is a city", "alice chased a cat"):
+		// split around the token immediately before the determiner, matching the
+		// two-determiner layout so the trailing noun is never misread as an
+		// intransitive verb.
+		if !verbFinal && anchors[0] >= 2 {
+			verb := tokens[anchors[0]-1]
+			subj := p.contentSpan(tokens[:anchors[0]-1])
+			obj := p.contentSpan(tokens[anchors[0]:])
+			if subj != "" && verb != "" && obj != "" {
+				return []string{subj, verb, obj}, true
+			}
+		}
 		// Verb-medial with content trailing a token the graph knows as a relation:
 		// the clause is a transitive with a bare object, split at that predicate.
 		// The close-verb intransitive ("a dog sleeps") is untouched: nothing

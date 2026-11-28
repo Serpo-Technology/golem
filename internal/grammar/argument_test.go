@@ -694,3 +694,32 @@ func TestArgConstructionRoundTrip(t *testing.T) {
 		t.Fatalf("the round trip should recover the relation and tense: %q past %v", back.Relation.Phrase, back.Past)
 	}
 }
+
+// A verb-medial clause with a bare subject and a single determiner opening the
+// object or predicate ("toronto is a city", "alice chased a cat") splits around
+// the token before the determiner rather than misreading the trailing noun as an
+// intransitive verb.
+func TestComprehendBareSubjectBeforeDeterminer(t *testing.T) {
+	p := Builtin()
+	resolve := func(string) *memory.Fragment { return nil }
+
+	cop, ok := p.Comprehend("en", "toronto is a city", resolve, nil)
+	if !ok {
+		t.Fatal("bare-subject copular clause should split into three spans")
+	}
+	if cop.Roles["agent"].Phrase != "toronto" || cop.Roles["patient"].Phrase != "city" {
+		t.Fatalf("expected agent=toronto patient=city, got %+v", cop.Roles)
+	}
+	if cop.Relation.Phrase == "city" {
+		t.Fatalf("trailing predicate noun must not become the relation: %+v", cop.Relation)
+	}
+
+	svo, ok := p.Comprehend("en", "alice chased a cat", resolve, nil)
+	if !ok {
+		t.Fatal("bare-subject transitive clause should comprehend")
+	}
+	if svo.Roles["agent"].Phrase != "alice" || svo.Relation.Phrase != "chase" || svo.Roles["patient"].Phrase != "cat" {
+		t.Fatalf("unexpected bare-subject SVO parse: agent=%q rel=%q patient=%q",
+			svo.Roles["agent"].Phrase, svo.Relation.Phrase, svo.Roles["patient"].Phrase)
+	}
+}

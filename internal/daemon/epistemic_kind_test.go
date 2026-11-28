@@ -175,3 +175,95 @@ func TestEpistemicKindsAndTheoreticalCoherenceClimbing(t *testing.T) {
 		t.Fatalf("expected cat not to be a proposition, got %q", unrelated)
 	}
 }
+
+// Copular statements ("a colour is a quality", "a living thing is a thing",
+// "toronto is a city") must never bleed their words onto warm superordinate
+// classes via bindAttention, never form mutual grounding cycles, and never
+// mint a relation that shadows an already-grounded noun category.
+func TestCopularTellingDoesNotBleedIntoWarmClassOrMintCategoryRelation(t *testing.T) {
+	d, s := testDaemon(t)
+	var logBuf bytes.Buffer
+	d.out = &logBuf
+	d.cfg.OstensiveCoreEnabled = true
+	s.SpareOstension = true
+
+	base := time.Now().Add(-2 * time.Hour)
+	feedShape(t, s, "vision", "a bustling quarter toronto", 5, base)
+	feedShape(t, s, "vision", "a tiled rooftop alexandria", 5, base.Add(time.Minute))
+	feedShape(t, s, "vision", "a small brown dog", 5, base.Add(2*time.Minute))
+	feedShape(t, s, "vision", "a tall green elm", 5, base.Add(3*time.Minute))
+	if _, err := s.MergeDuplicates(); err != nil {
+		t.Fatal(err)
+	}
+	calm(d)
+	d.growConcepts()
+
+	torontoC, _ := s.ConceptByTemplate("a bustling quarter toronto")
+	alexC, _ := s.ConceptByTemplate("a tiled rooftop alexandria")
+	dogC, _ := s.ConceptByTemplate("a small brown dog")
+	elmC, _ := s.ConceptByTemplate("a tall green elm")
+	if torontoC == nil || alexC == nil || dogC == nil || elmC == nil {
+		t.Fatal("all four sensory concepts must distil")
+	}
+
+	city := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "city",
+		Template: "abs:en:city", Category: "noun", Time: base}
+	animal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "animal",
+		Template: "abs:en:animal", Category: "noun", Time: base}
+	thing := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "thing",
+		Template: "abs:en:thing", Category: "noun", Time: base}
+	for _, c := range []*memory.Fragment{city, animal, thing} {
+		if _, err := s.Encode(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.SetLinkRel(city.ID, torontoC.ID, memory.RelGrounds, 0.8)
+	_ = s.SetLinkRel(city.ID, alexC.ID, memory.RelGrounds, 0.8)
+	_ = s.SetLinkRel(animal.ID, dogC.ID, memory.RelGrounds, 0.8)
+	for _, id := range []uint64{torontoC.ID, alexC.ID, dogC.ID, elmC.ID} {
+		_ = s.SetLinkRel(thing.ID, id, memory.RelGrounds, 0.8)
+	}
+
+	wToronto, _, _ := s.WordNode("toronto", "en", limbic.State{}, base)
+	wCity, _, _ := s.WordNode("city", "en", limbic.State{}, base)
+	wAnimal, _, _ := s.WordNode("animal", "en", limbic.State{}, base)
+	wThing, _, _ := s.WordNode("thing", "en", limbic.State{}, base)
+	_ = s.SetLinkRel(wToronto.ID, torontoC.ID, memory.RelNames, 0.8)
+	_ = s.SetLinkRel(wCity.ID, city.ID, memory.RelNames, 0.8)
+	_ = s.SetLinkRel(wAnimal.ID, animal.ID, memory.RelNames, 0.8)
+	_ = s.SetLinkRel(wThing.ID, thing.ID, memory.RelNames, 0.8)
+
+	// 1. Bare proper-noun copular statements must never mint rel:en:city or
+	// destroy abs:en:city across sleep.
+	for range 3 {
+		say(t, d, "toronto is a city")
+	}
+	if rel, _ := s.ConceptByTemplate("rel:en:city"); rel != nil {
+		t.Fatalf("bare proper-noun copular statement must not mint rel:en:city, got %+v", rel)
+	}
+
+	// 2. Copular statements spoken while abs:en:thing and abs:en:animal sit
+	// warm in workspace must not bind "colour" or "living" onto abs:en:thing.
+	for range 5 {
+		d.ws.clear()
+		d.ws.excite(thing.ID, exciteSpeech)
+		d.ws.excite(animal.ID, exciteSpeech)
+		say(t, d, "a colour is a quality")
+		say(t, d, "a living thing is a thing")
+	}
+
+	d.sleepCycle()
+
+	if c, _ := s.ConceptByTemplate("abs:en:colour"); c != nil && d.isA(thing.ID, c.ID) {
+		t.Fatalf("abs:en:colour must not ground abs:en:thing")
+	}
+	if c, _ := s.ConceptByTemplate("abs:en:living"); c != nil && d.isA(thing.ID, c.ID) {
+		t.Fatalf("abs:en:living must not ground abs:en:thing")
+	}
+	if d.isA(dogC.ID, city.ID) {
+		t.Fatalf("dog must not become a city")
+	}
+	if !d.isA(torontoC.ID, city.ID) {
+		t.Fatalf("toronto must remain grounded in abs:en:city after sleep")
+	}
+}

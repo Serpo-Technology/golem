@@ -3599,6 +3599,14 @@ func (d *Daemon) relationConcept(rel grammar.Term, lang string) (*memory.Fragmen
 	if c := d.resolveRelation(lemma); c != nil {
 		return c, nil
 	}
+	// Do not mint a brand-new relation that shadows an already-grown noun
+	// category in the same tongue: once rel:<lang>:<lemma> exists, the
+	// abstraction pass skips that word as a verb, which would quietly kill a
+	// grounded category such as abs:en:city or abs:en:mountain if a copular or
+	// misparsed clause ever seats the category word in the predicate slot.
+	if abs, err := d.store.ConceptByTemplate("abs:" + lang + ":" + lemma); err == nil && abs != nil {
+		return nil, nil
+	}
 	// A verb new to this tongue binds to the relation just spoken of: a relation
 	// warm in mind and not yet named here takes this word as its name in this
 	// tongue rather than spawning a parallel relation. This is attention

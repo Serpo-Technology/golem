@@ -3045,12 +3045,12 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		// Grounding the words in what was merely held in mind waits on the force:
 		// only a declarative naming grounds a word in the attended concept. A
 		// question or a discourse move ("what else") names nothing, so its words do
-		// not bind to whatever was warm, and a proposition's words already bound to
-		// their roles, so an argument is not also named after its co-arguments. A
-		// comparison names nothing either: "the horse is bigger than the dog" states
-		// an ordering, so its words must not ground in the standard that was warm
-		// (else the dog's word keeps company with the horse and they blur).
-		if declarative && !frame.Comparative && !d.momentBoundRoles(res.FragmentID) && !d.statementAbandoned {
+		// not bind to whatever was warm, a copular statement ("a colour is a
+		// quality", "a living thing is a thing") states a relation rather than
+		// naming whatever class lingered warm from the previous sentence, and a
+		// proposition's words already bound to their roles, so an argument is not
+		// also named after its co-arguments. A comparison names nothing either.
+		if declarative && !frame.Comparative && frame.Action.Phrase != "be" && !d.momentBoundRoles(res.FragmentID) && !d.statementAbandoned {
 			// A diacritic-restored surface is dropped from the naming company here too:
 			// the word-form mint already skipped it, so it is absent from words, but the
 			// naming sites are kept explicitly clear of it so no RelNames alias from a
