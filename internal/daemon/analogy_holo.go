@@ -82,8 +82,11 @@ func (d *Daemon) holoAnalogy(a, b, c *memory.Fragment) (uint64, bool) {
 	if topID == 0 || n < vsaMinCodebook || topScore < vsaMinCosine {
 		return 0, false
 	}
-	mean := sum / float64(n)
-	variance := sumSq/float64(n) - mean*mean
+	// Estimate the background noise distribution from the other n-1 candidates so a genuine
+	// outlier does not inflate its own noise std when the codebook is small.
+	bgN := float64(n - 1)
+	mean := (sum - topScore) / bgN
+	variance := (sumSq-topScore*topScore)/bgN - mean*mean
 	if variance <= 0 {
 		return 0, false // a degenerate codebook (all alike) can name no outlier
 	}

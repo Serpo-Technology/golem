@@ -257,7 +257,7 @@ func (p *Params) parse(lang string, tokens []string, question bool, resolve func
 		if prepRel == "" {
 			return
 		}
-		if anchor := p.contentSpan(prepToks); anchor != "" {
+		if anchor := p.contentSpanLang(lang, prepToks); anchor != "" {
 			f.Quals = append(f.Quals, Qualifier{Rel: prepRel, Anchor: resolveTerm(anchor, resolve)})
 		}
 		prepRel, prepToks = "", nil
@@ -666,13 +666,13 @@ func (p *Params) comparativeParts(lang string, tokens []string) (rel, subject, s
 		}
 	}
 	rel = strings.Join(tokens[relStart:than], " ")
-	standard = p.contentSpan(tokens[than+1:])
+	standard = p.contentSpanLang(lang, tokens[than+1:])
 	if cop == 0 {
 		// The copula led the clause: subject-auxiliary inversion makes it a question,
 		// the subject sitting between the copula and the comparative.
-		subject, ask = p.contentSpan(tokens[cop+1:relStart]), true
+		subject, ask = p.contentSpanLang(lang, tokens[cop+1:relStart]), true
 	} else {
-		subject = p.contentSpan(tokens[:cop])
+		subject = p.contentSpanLang(lang, tokens[:cop])
 	}
 	if rel == "" || subject == "" || standard == "" {
 		return "", "", "", false, false
@@ -735,8 +735,8 @@ func (p *Params) isToParts(lang string, toks []string) (x, y string, ok bool) {
 	if cop < 1 || cop+1 >= len(toks) || toks[cop+1] != "to" {
 		return "", "", false
 	}
-	x = p.contentSpan(toks[:cop])
-	y = p.contentSpan(toks[cop+2:])
+	x = p.contentSpanLang(lang, toks[:cop])
+	y = p.contentSpanLang(lang, toks[cop+2:])
 	if x == "" {
 		return "", "", false
 	}
@@ -779,8 +779,8 @@ func (p *Params) magnitudeParts(lang string, tokens []string) (rel, subject, sta
 		return "", "", "", false
 	}
 	rel = strings.Join(tokens[2:cop], " ") // the raw comparative span, decomposed by the daemon
-	subject = p.contentSpan(tokens[cop+1 : than])
-	standard = p.contentSpan(tokens[than+1:])
+	subject = p.contentSpanLang(lang, tokens[cop+1 : than])
+	standard = p.contentSpanLang(lang, tokens[than+1:])
 	if rel == "" || subject == "" || standard == "" {
 		return "", "", "", false
 	}
@@ -790,9 +790,16 @@ func (p *Params) magnitudeParts(lang string, tokens []string) (rel, subject, sta
 // contentSpan joins a token run's open-class words, dropping the
 // grammatical filler, so "the make test" and "make test" are one anchor.
 func (p *Params) contentSpan(tokens []string) string {
+	return p.contentSpanLang("en", tokens)
+}
+
+func (p *Params) contentSpanLang(lang string, tokens []string) string {
+	if lang == "" {
+		lang = "en"
+	}
 	var out []string
 	for _, tok := range tokens {
-		switch p.category("en", tok) {
+		switch p.category(lang, tok) {
 		case catDet, catFn, catAdv, catNeg:
 			continue
 		}

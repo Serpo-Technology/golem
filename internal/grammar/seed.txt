@@ -522,3 +522,61 @@ surface:la:therefore	ergo	la
 surface:en:otherwise	otherwise	en
 surface:tr:otherwise	yoksa	tr
 surface:la:otherwise	aliter	la
+# Language typology profiles, phonetic feature tables, and bidirectional
+# morphology rules stored directly in memory.
+profile:en:adposition	pre	en
+profile:en:article	pre	en
+profile:en:prodrop	false	en
+profile:en:polar_q	inversion	en
+profile:en:negation	do_support	en
+profile:en:copula_present	required	en
+profile:tr:adposition	post	tr
+profile:tr:article	none	tr
+profile:tr:prodrop	true	tr
+profile:tr:polar_q	particle	tr
+profile:tr:negation	affix	tr
+profile:tr:copula_present	zero_3sg	tr
+profile:la:adposition	pre	la
+profile:la:article	none	la
+profile:la:prodrop	true	la
+profile:la:polar_q	enclitic	la
+profile:la:negation	pre_verb	la
+profile:la:copula_present	required	la
+phon:tr:vowels	a:b0,e:f0,i:f0,ı:b0,o:b1,ö:f1,u:b1,ü:f1	tr
+phon:tr:voiceless	p,ç,t,k,f,h,s,ş	tr
+phon:tr:devoice	d:t,c:ç,g:k,b:p	tr
+phon:tr:soften	k:ğ,p:b,t:d,ç:c	tr
+phon:tr:diacritic_fold	u:ü,o:ö,i:ı,c:ç,s:ş,g:ğ	tr
+infl:en:plural:10	rule|10|suffix||es|cond=s,x,z,ch,sh	en
+infl:en:plural:20	rule|20|suffix|y|ies|cond=Cy	en
+infl:en:plural:30	rule|30|suffix|fe|ves|cond=fe	en
+infl:en:plural:40	rule|40|suffix|f|ves|cond=f	en
+infl:en:plural:90	rule|90|suffix||s	en
+irreg:en:plural:child	children	en
+irreg:en:plural:person	people	en
+irreg:en:plural:man	men	en
+irreg:en:plural:woman	women	en
+irreg:en:plural:foot	feet	en
+irreg:en:plural:tooth	teeth	en
+irreg:en:plural:mouse	mice	en
+irreg:en:plural:datum	data	en
+irreg:en:plural:sheep	sheep	en
+irreg:en:plural:series	series	en
+infl:en:past:10	rule|10|suffix||d|cond=e	en
+infl:en:past:20	rule|20|suffix|y|ied|cond=Cy	en
+infl:en:past:90	rule|90|suffix||ed	en
+infl:en:pres3:10	rule|10|suffix||es|cond=s,x,z,ch,sh,o	en
+infl:en:pres3:20	rule|20|suffix|y|ies|cond=Cy	en
+infl:en:pres3:90	rule|90|suffix||s	en
+infl:en:indef:10	rule|10|prefix||a |cond_prefix=user,unit,uniform,unique,unive,usual,one,once,euro,ewe	en
+infl:en:indef:20	rule|20|prefix||an |cond_prefix=hour,honest,honor,honour,heir	en
+infl:en:indef:30	rule|30|prefix||an |cond_prefix=V	en
+infl:en:indef:90	rule|90|prefix||a 	en
+infl:tr:past:10	rule|10|harm_high||d~|assim=1	tr
+infl:tr:acc:10	rule|10|harm_high||y~|cond=V	tr
+infl:tr:acc:90	rule|90|harm_high||~|soften=1	tr
+infl:tr:abl:10	rule|10|harm_low||d~n|assim=1|apos=1	tr
+infl:tr:loc:10	rule|10|harm_low||d~|assim=1|apos=1	tr
+infl:la:acc:10	rule|10|suffix|a|am|cond=a	la
+infl:la:acc:20	rule|20|suffix|us|um|cond=us	la
+infl:la:abl:10	rule|10|suffix|us|o|cond=us	la

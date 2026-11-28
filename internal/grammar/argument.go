@@ -106,6 +106,11 @@ func (p *Params) conjugate(lang, base string, plural, past, negate bool, person 
 	if lang == "tr" {
 		return finiteVerbTR(p, base, past, negate, false, person)
 	}
+	if lang != "" && lang != "en" {
+		if out, ok := p.conjugateMemory(lang, base, plural, past, negate); ok {
+			return out
+		}
+	}
 	// English marks only the present third-person singular, with -s; first and
 	// second person and the plural take the base form ("I want", "you want").
 	bare := plural || person == trPerson1sg || person == trPerson2sg || person == trPerson1pl
@@ -121,6 +126,59 @@ func (p *Params) conjugate(lang, base string, plural, past, negate bool, person 
 		}
 	}
 	return finiteVerb(p, base, bare, plural, past)
+}
+
+// conjugateMemory conjugates a verb for any language whose inflection rules and
+// negation strategy live in memory (infl:<lang>:past / pres.3sg / pres.pl and
+// profile:<lang>:negation + surface:<lang>:not).
+func (p *Params) conjugateMemory(lang, base string, plural, past, negate bool) (string, bool) {
+	form := base
+	matched := false
+	switch {
+	case past:
+		for _, feat := range []string{"past.3sg", "past"} {
+			if out, ok := p.InflectMemory(lang, feat, base); ok {
+				form, matched = out, true
+				break
+			}
+		}
+	case plural:
+		for _, feat := range []string{"pres.pl", "pres"} {
+			if out, ok := p.InflectMemory(lang, feat, base); ok {
+				form, matched = out, true
+				break
+			}
+		}
+	default:
+		for _, feat := range []string{"pres.3sg", "pres3", "pres"} {
+			if out, ok := p.InflectMemory(lang, feat, base); ok {
+				form, matched = out, true
+				break
+			}
+		}
+	}
+	if !matched && !negate {
+		return "", false
+	}
+	if negate {
+		prof := p.Profile(lang)
+		negWord := p.surfaceWord(lang, "not")
+		switch prof.Negation {
+		case "post_verb":
+			if negWord != "" {
+				return form + " " + negWord, true
+			}
+		case "affix":
+			if out, ok := p.InflectMemory(lang, "neg", form); ok {
+				return out, true
+			}
+		default: // "pre_verb"
+			if negWord != "" {
+				return negWord + " " + form, true
+			}
+		}
+	}
+	return form, matched
 }
 
 // renderFiller speaks a role's filler from the tongue's data: a referent in
@@ -161,7 +219,7 @@ func (p *Params) renderFiller(lang, role string, t Term) string {
 // by the accusative case ("kedi" -> "kediyi"), the subject staying nominative.
 // A phrase already carrying a determiner is left alone.
 func (p *Params) definiteNP(lang, role, np string) string {
-	if np == "" || hasDeterminer(np) {
+	if np == "" || p.hasDeterminerLang(lang, np) {
 		return np
 	}
 	if art := p.Article(lang); art != "" {
@@ -170,7 +228,24 @@ func (p *Params) definiteNP(lang, role, np string) string {
 	if lang == "tr" && role == "patient" {
 		return accusativeCommonTR(p, np)
 	}
+	if role == "patient" {
+		if cased, ok := p.InflectMemory(lang, "acc", np); ok {
+			return cased
+		}
+	}
 	return np
+}
+
+func (p *Params) hasDeterminerLang(lang, np string) bool {
+	if hasDeterminer(np) {
+		return true
+	}
+	lead, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(np)), " ")
+	switch p.category(lang, lead) {
+	case catDet, catDeixis, catPro:
+		return true
+	}
+	return false
 }
 
 // Conjugate, DefiniteNP, and Sentence expose the generation morphology for a caller
@@ -789,8 +864,8 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 	case len(anchors) >= 2:
 		d2 := anchors[1]
 		if verbFinal {
-			np1 := p.contentSpan(tokens[:d2])
-			np2 := p.contentSpan(tokens[d2 : len(tokens)-1])
+			np1 := p.contentSpanLang(lang, tokens[:d2])
+			np2 := p.contentSpanLang(lang, tokens[d2:len(tokens)-1])
 			verb := tokens[len(tokens)-1]
 			return []string{np1, np2, verb}, np1 != "" && np2 != "" && verb != ""
 		}
@@ -799,14 +874,14 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 		// a span apiece: "the dog gave the cat the bone" reads as agent, verb, recipient, patient.
 		// The verb sits just before the second determiner.
 		verb := tokens[d2-1]
-		spans := []string{p.contentSpan(tokens[:d2-1]), verb}
+		spans := []string{p.contentSpanLang(lang, tokens[:d2-1]), verb}
 		ok := spans[0] != "" && verb != ""
 		for i := 1; i < len(anchors); i++ {
 			end := len(tokens)
 			if i+1 < len(anchors) {
 				end = anchors[i+1]
 			}
-			np := p.contentSpan(tokens[anchors[i]:end])
+			np := p.contentSpanLang(lang, tokens[anchors[i]:end])
 			spans = append(spans, np)
 			ok = ok && np != ""
 		}
@@ -819,8 +894,8 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 		// intransitive verb.
 		if !verbFinal && anchors[0] >= 2 {
 			verb := tokens[anchors[0]-1]
-			subj := p.contentSpan(tokens[:anchors[0]-1])
-			obj := p.contentSpan(tokens[anchors[0]:])
+			subj := p.contentSpanLang(lang, tokens[:anchors[0]-1])
+			obj := p.contentSpanLang(lang, tokens[anchors[0]:])
 			if subj != "" && verb != "" && obj != "" {
 				return []string{subj, verb, obj}, true
 			}
@@ -836,8 +911,8 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 				if c == nil || c.Category != "relation" {
 					continue
 				}
-				subj := p.contentSpan(tokens[:i])
-				obj := p.contentSpan(tokens[i+1:])
+				subj := p.contentSpanLang(lang, tokens[:i])
+				obj := p.contentSpanLang(lang, tokens[i+1:])
 				if subj != "" && obj != "" {
 					return []string{subj, tokens[i], obj}, true
 				}
@@ -845,7 +920,7 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 			}
 		}
 		verb := tokens[len(tokens)-1]
-		np1 := p.contentSpan(tokens[:len(tokens)-1])
+		np1 := p.contentSpanLang(lang, tokens[:len(tokens)-1])
 		return []string{np1, verb}, np1 != "" && verb != ""
 	default:
 		content := p.argContentTokens(lang, utterance)
@@ -915,8 +990,14 @@ func (p *Params) verbPast(lang, surface string) bool {
 				return false
 			}
 		}
+		return strings.HasSuffix(surface, "ed")
 	}
-	return strings.HasSuffix(surface, "ed")
+	for _, a := range p.Analyze(lang, surface) {
+		if a.Feature == "past" || strings.HasPrefix(a.Feature, "past.") {
+			return true
+		}
+	}
+	return false
 }
 
 // verbLemma recovers a verb's base form from an inflected surface form, the
@@ -938,6 +1019,14 @@ func (p *Params) verbLemma(lang, surface string) string {
 		if lemma, _, ok := latinVerb(surface); ok {
 			return lemma
 		}
+	}
+	if lang != "" && lang != "en" {
+		for _, feat := range []string{"past.3sg", "past", "pres.3sg", "pres3", "pres.pl", "pres", "part"} {
+			if cands := p.AnalyzeFeature(lang, feat, surface); len(cands) > 0 {
+				return cands[0]
+			}
+		}
+		return surface
 	}
 	for _, v := range p.verbs {
 		switch surface {

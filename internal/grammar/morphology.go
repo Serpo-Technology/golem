@@ -248,11 +248,14 @@ func JoinAnd(items []string) string {
 	}
 }
 
-// PluralNoun inflects a noun for number in a tongue that marks it: the
-// English rules and irregulars, other tongues left as they stand until
-// their number morphology is built. A counting answer reads it so a tally
-// speaks "79 animals" rather than the bare lemma.
+// PluralNoun inflects a noun for number using memory-resident plural rules
+// (infl:<lang>:plural / irreg:<lang>:plural) for any language, falling back to
+// pluralEN for English when no memory rules are loaded.
 func (p *Params) PluralNoun(lang, noun string) string {
+	p = p.get()
+	if out, ok := p.InflectMemory(lang, "plural", noun); ok {
+		return out
+	}
 	if lang == "en" {
 		return pluralEN(noun)
 	}

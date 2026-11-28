@@ -76,6 +76,26 @@ func (p *Params) caseStems(lang, span string) []string {
 	if lang == "la" {
 		out = append(out, latinNominativeCandidates(base)...)
 	}
+	// Memory-resident case rules work for any cased language without Go branches.
+	words := strings.Fields(span)
+	if len(words) > 0 {
+		last := words[len(words)-1]
+		seen := map[string]bool{span: true}
+		for _, s := range out {
+			seen[s] = true
+		}
+		for _, feat := range []string{"acc", "abl", "loc", "gen", "dat"} {
+			for _, cand := range p.AnalyzeFeature(lang, feat, last) {
+				cp := append([]string(nil), words...)
+				cp[len(cp)-1] = cand
+				joined := strings.Join(cp, " ")
+				if !seen[joined] {
+					seen[joined] = true
+					out = append(out, joined)
+				}
+			}
+		}
+	}
 	return out
 }
 

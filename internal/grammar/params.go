@@ -63,6 +63,13 @@ type Params struct {
 	// learnedInfl holds inflection patterns induced from examples rather than
 	// coded, keyed "lang:feature" (the seed of morphology as learned constructions).
 	learnedInfl map[string]inflection
+	// profiles, morphRules, irregs, and irregRev hold memory-resident language
+	// profiles, phonetics, ordered bidirectional morphology rules, and irregular
+	// overrides compiled from profile:, phon:, infl:, and irreg: grammar nodes.
+	profiles   map[string]*LangProfile
+	morphRules map[string]map[string][]MorphRule
+	irregs     map[string]map[string]map[string]string
+	irregRev   map[string]map[string][]MorphAnalysis
 
 	// RoleHeld reports whether a concept has stood in a thematic role on the
 	// caller's record, the order-defense the best-fit rescue consults: a
@@ -107,6 +114,10 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 		suffixes:    map[string]string{},
 		surface:     map[string]map[string]string{},
 		learnedInfl: map[string]inflection{},
+		profiles:    map[string]*LangProfile{},
+		morphRules:  map[string]map[string][]MorphRule{},
+		irregs:      map[string]map[string]map[string]string{},
+		irregRev:    map[string]map[string][]MorphAnalysis{},
 	}
 	for _, e := range entries {
 		kind, lang, name, ok := splitKey(e.Key)
@@ -146,6 +157,10 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 		case "order":
 			p.verbFinals[lang] = e.Value == "sov"
 			p.caseLangs[lang] = e.Value == "free"
+		case "profile":
+			applyProfileParam(p.ensureProfile(lang), name, e.Value)
+		case "phon":
+			applyPhonParam(p.ensureProfile(lang), name, e.Value)
 		case "case":
 			ensure(p.cases, lang)[name] = e.Value
 		case "suffix":
@@ -156,8 +171,17 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 			if rule, ok := decodeInflection(e.Value); ok {
 				p.learnedInfl[lang+":"+name] = rule
 			}
+			feat, prio := splitInflKey(name)
+			if mr, ok := decodeMorphRule(feat, prio, e.Value); ok {
+				p.addMorphRule(lang, mr)
+			}
+		case "irreg":
+			if feat, lemma, ok := strings.Cut(name, ":"); ok && feat != "" && lemma != "" {
+				p.addIrregular(lang, feat, lemma, e.Value)
+			}
 		}
 	}
+	p.finalizeMorphRules()
 	return p
 }
 
@@ -651,6 +675,10 @@ func (p *Params) StemCandidates(lang, surface string) []string {
 	add(p.verbLemma(lang, surface))
 	for _, s := range p.caseStems(lang, surface) {
 		add(s)
+	}
+	// Memory-resident reverse morphology works for any language carrying infl:/irreg: rules.
+	for _, a := range p.Analyze(lang, surface) {
+		add(a.Lemma)
 	}
 	// The Turkish aorist is not in the lemma's single answer (its strip is
 	// ambiguous between a consonant and a vowel stem), so both readings join

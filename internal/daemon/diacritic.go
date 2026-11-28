@@ -69,15 +69,25 @@ func lowerTR(s string) string {
 // diacriticKMAX foldable positions returns nil (the product would be too large). A
 // surface with no foldable position returns just itself, which the caller has already
 // probed exactly, so the miss stands.
-func restoreDiacriticTR(surface string) []string {
-	s := lowerTR(strings.TrimSpace(surface))
+// restoreDiacriticWith returns spelling candidates for surface over any
+// language's diacritic fold classes (phon:<lang>:diacritic_fold).
+func restoreDiacriticWith(surface string, classes map[rune][]rune) []string {
+	if len(classes) == 0 {
+		return nil
+	}
+	var s string
+	if _, hasDotlessI := classes['ı']; hasDotlessI {
+		s = lowerTR(strings.TrimSpace(surface))
+	} else {
+		s = strings.ToLower(strings.TrimSpace(surface))
+	}
 	if s == "" {
 		return nil
 	}
 	runes := []rune(s)
 	foldable := 0
 	for _, r := range runes {
-		if _, ok := trFoldClasses[r]; ok {
+		if _, ok := classes[r]; ok {
 			foldable++
 		}
 	}
@@ -86,7 +96,7 @@ func restoreDiacriticTR(surface string) []string {
 	}
 	cands := []string{""}
 	for _, r := range runes {
-		class, ok := trFoldClasses[r]
+		class, ok := classes[r]
 		if !ok {
 			for i := range cands {
 				cands[i] += string(r)
@@ -102,6 +112,10 @@ func restoreDiacriticTR(surface string) []string {
 		cands = next
 	}
 	return cands
+}
+
+func restoreDiacriticTR(surface string) []string {
+	return restoreDiacriticWith(surface, trFoldClasses)
 }
 
 // restoredNote records a surface the diacritic fold recovered this turn: the concept
@@ -131,8 +145,27 @@ const restoredConf = 0.3
 // token still returns nil and stays learnable by ordinary minting. It is re-entrant:
 // the candidates are re-probed directly, not through a recursive resolve, so there is
 // no fold cascade.
+func (d *Daemon) diacriticClassesFor(lang string) map[rune][]rune {
+	if lang == "" {
+		return nil
+	}
+	if d.gram != nil {
+		if classes := d.gram.DiacriticFold(lang); len(classes) > 0 {
+			return classes
+		}
+	}
+	if lang == "tr" {
+		return trFoldClasses
+	}
+	return nil
+}
+
 func (d *Daemon) foldResolve(phrase, lang string) *memory.Fragment {
-	if !d.foldEnabled || lang != "tr" {
+	if !d.foldEnabled {
+		return nil
+	}
+	classes := d.diacriticClassesFor(lang)
+	if len(classes) == 0 {
 		return nil
 	}
 	surface := strings.ToLower(strings.TrimSpace(phrase))
@@ -147,7 +180,7 @@ func (d *Daemon) foldResolve(phrase, lang string) *memory.Fragment {
 		}
 		return nil
 	}
-	form, rows, ok := d.foldCandidateRows(surface)
+	form, rows, ok := d.foldCandidateRowsLang(surface, lang, classes)
 	if !ok {
 		return nil
 	}
@@ -162,15 +195,12 @@ func (d *Daemon) foldResolve(phrase, lang string) *memory.Fragment {
 	return f
 }
 
-// foldCandidateRows runs the fold and the decline belt for a surface, returning the
-// single surviving Turkish form and its word-node rows. The belt is keyed on distinct
-// candidate FORMS (the .Content), not concept count: two forms with a node ("yasa" and
-// "yaşa") decline as a minimal-pair ambiguity, while one form naming several concepts
-// (ordinary polysemy) proceeds and is settled by the warmth vote. Rows are restricted
-// to the Turkish tongue, so a folded restoration never pools with a same-form English
-// node whatever the incoming lang.
 func (d *Daemon) foldCandidateRows(surface string) (form string, rows []*memory.Fragment, ok bool) {
-	cands := restoreDiacriticTR(surface)
+	return d.foldCandidateRowsLang(surface, "tr", d.diacriticClassesFor("tr"))
+}
+
+func (d *Daemon) foldCandidateRowsLang(surface, lang string, classes map[rune][]rune) (form string, rows []*memory.Fragment, ok bool) {
+	cands := restoreDiacriticWith(surface, classes)
 	if len(cands) == 0 {
 		return "", nil, false
 	}
@@ -181,8 +211,8 @@ func (d *Daemon) foldCandidateRows(surface string) (form string, rows []*memory.
 	byForm := map[string][]*memory.Fragment{}
 	var forms []string
 	for _, w := range words {
-		if w.Lang != "tr" {
-			continue // tongue-safe accept: a Turkish fold resolves only to Turkish nodes
+		if w.Lang != lang {
+			continue // tongue-safe accept: fold resolves only within its own language
 		}
 		c := strings.ToLower(w.Content)
 		if _, seen := byForm[c]; !seen {
@@ -196,37 +226,26 @@ func (d *Daemon) foldCandidateRows(surface string) (form string, rows []*memory.
 	return forms[0], byForm[forms[0]], true
 }
 
-// diacriticFreeTR reports whether a surface carries no Turkish diacritic, i.e. it is the
-// fully flattened ASCII view its lossy channel would produce. A surface holding any of the
-// six diacritic letters is a deliberate spelling (one member of a minimal pair like sık or
-// şık, or an already-proper form like büyük), not a channel loss to recover.
-func diacriticFreeTR(s string) bool {
+func diacriticFreeIn(s string, classes map[rune][]rune) bool {
 	for _, r := range s {
-		switch r {
-		case 'ü', 'ö', 'ı', 'ç', 'ş', 'ğ':
-			return false
+		if r > 127 {
+			if _, ok := classes[r]; ok {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// mintWordNode is the single seam every word-form mint passes through. Before a Turkish
-// surface is minted it runs the diacritic fold: a fully flattened ASCII form that recovers
-// a single existing proper spelling ("buyuk" of "büyük") resolves to that node instead of
-// forking a lossy shadow. This makes "buyuk and büyük are one word" hold at the mint
-// itself, rather than depending on every caller resolving the surface first, so a pole or
-// comparative surface minted before its span was framed can no longer leak an orphan. The
-// fold fires only for a fully flattened surface: a form still carrying a diacritic is a
-// deliberate spelling and mints its own node, so a minimal pair (sık, şık) stays two words.
-// A non-Turkish surface, a surface that folds to nothing, and one that folds to an ambiguous
-// pair all mint as usual. Unlike foldResolve it is not gated on foldEnabled, because a mint
-// never runs inside the language sniff, so the teaching commands that skip the tell-path
-// resolve are covered too.
+func diacriticFreeTR(s string) bool {
+	return diacriticFreeIn(s, trFoldClasses)
+}
+
 func (d *Daemon) mintWordNode(form, lang string, chem limbic.State, at time.Time) (*memory.Fragment, bool, error) {
-	if lang == "tr" {
+	if classes := d.diacriticClassesFor(lang); len(classes) > 0 {
 		surface := strings.ToLower(strings.TrimSpace(form))
-		if diacriticFreeTR(surface) {
-			if folded, rows, ok := d.foldCandidateRows(surface); ok && folded != surface && len(rows) > 0 {
+		if diacriticFreeIn(surface, classes) {
+			if folded, rows, ok := d.foldCandidateRowsLang(surface, lang, classes); ok && folded != surface && len(rows) > 0 {
 				return rows[0], false, nil
 			}
 		}
@@ -234,14 +253,9 @@ func (d *Daemon) mintWordNode(form, lang string, chem limbic.State, at time.Time
 	return d.store.WordNode(form, lang, chem, at)
 }
 
-// foldOneForm returns the single Turkish word the token's diacritic fold recovers, or
-// "" when nothing resolves or two or more distinct forms do (the same decline belt the
-// resolver runs). It also folds the token's case stems, so an inflected bare token
-// ("buyugu") restores. It is the bare-doubt seam's resolver, apart from foldResolve
-// because the doubt speaks a proper form, not a concept, and fires only when nothing
-// else answered.
 func (d *Daemon) foldOneForm(token, lang string) string {
-	if lang != "tr" {
+	classes := d.diacriticClassesFor(lang)
+	if len(classes) == 0 {
 		return ""
 	}
 	forms := map[string]bool{}
@@ -252,7 +266,7 @@ func (d *Daemon) foldOneForm(token, lang string) string {
 			continue
 		}
 		tried[stem] = true
-		if form, _, ok := d.foldCandidateRows(strings.ToLower(strings.TrimSpace(stem))); ok {
+		if form, _, ok := d.foldCandidateRowsLang(strings.ToLower(strings.TrimSpace(stem)), lang, classes); ok {
 			forms[form] = true
 		}
 	}
