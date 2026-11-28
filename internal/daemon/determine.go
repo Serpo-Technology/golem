@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"golem/internal/events"
+	"golem/internal/grammar"
 )
 
 // The top of the loop is one continuous determination: what to do now. Each
@@ -24,6 +27,9 @@ const (
 	// goalPursuitCooldown paces the active mulling of a goal's topic, so a
 	// held intention is worked at intervals rather than every tick.
 	goalPursuitCooldown = 4 * time.Second
+	// goalAskCooldown paces how often GOLEM voices a curiosity question onto
+	// the conversation stream so autonomous asking stays calm and unhurried.
+	goalAskCooldown = 60 * time.Second
 )
 
 // determination is the loop's answer to "what to do now": the chosen mode, the
@@ -94,4 +100,55 @@ func (d *Daemon) pursueGoal(now time.Time) {
 	d.lastPursuit = now
 	_, outcome, fruitful := d.actRecallNow(d.goal.topic)
 	d.finishAct(actRecall, d.goal.topic, outcome, fruitful, "goal")
+	// If internal recall did not settle the gap, voice the open question onto
+	// the normal conversation channel so any listener (operator, human, AI
+	// adapter, or peer daemon) can answer via tell --source <name>.
+	if d.goal != nil && d.goalDistance(d.goal.topic) > 0 {
+		d.askAboutGoal(now)
+	}
+}
+
+// askAboutGoal speaks a rate-limited curiosity question onto the normal
+// conversation stream (say event) when GOLEM holds an unresolved learning goal.
+// Any external listener watching the stream can reply through tell --source.
+func (d *Daemon) askAboutGoal(now time.Time) bool {
+	if !d.voiceOn || d.goal == nil {
+		return false
+	}
+	topic := strings.TrimSpace(d.goal.topic)
+	if topic == "" {
+		return false
+	}
+	if d.askedGoals != nil && d.askedGoals[topic] {
+		return false
+	}
+	if !d.lastGoalAsk.IsZero() && now.Sub(d.lastGoalAsk) < goalAskCooldown {
+		return false
+	}
+	question := d.composeGoalQuestion(topic, d.lastStuckText)
+	if question == "" {
+		return false
+	}
+	if d.askedGoals == nil {
+		d.askedGoals = make(map[string]bool)
+	}
+	d.askedGoals[topic] = true
+	d.lastGoalAsk = now
+	d.lastStuckText = ""
+	d.speak(question)
+	_ = d.store.Audit(now.Unix(), "goal_ask", topic, fmt.Sprintf("asked on channel: %s", question))
+	return true
+}
+
+func (d *Daemon) composeGoalQuestion(topic, stuck string) string {
+	ask := d.realizeAs("en", grammar.Frame{
+		Force:   grammar.ForceQuestion,
+		Action:  grammar.Term{Phrase: "be"},
+		Patient: grammar.Term{Phrase: topic},
+	}, d.chem.Snapshot())
+	stuck = strings.TrimSpace(stuck)
+	if stuck == "" {
+		return ask
+	}
+	return fmt.Sprintf("I did not understand %q. %s", stuck, ask)
 }

@@ -81,6 +81,13 @@ type Daemon struct {
 	computeRuns      int
 	triedConjectures map[string]bool
 
+	// Autonomous curiosity asking state on the conversation channel: cooldown
+	// timestamp, per-wake deduplication map, and the most recent trusted
+	// utterance that failed to frame.
+	lastGoalAsk   time.Time
+	askedGoals    map[string]bool
+	lastStuckText string
+
 	// pendingRetune is the one self-tuning wish the nightly review may hold
 	// at a time: formed from the experiment trail, built by the retune act
 	// at idle, cleared when the build is handed off.
@@ -2359,6 +2366,8 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	// belief store.
 	d.computeRuns = 0
 	d.triedConjectures = nil
+	d.askedGoals = nil
+	d.lastStuckText = ""
 	t0 := time.Now()
 	_, woven := d.replay(d.lastSleep)
 	mark("replay", t0)

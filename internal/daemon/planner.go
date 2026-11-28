@@ -1220,7 +1220,11 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		// A clause that neither taught nor routed is admitted, so failure to
 		// understand is audible instead of silent, and the first unknown word
 		// is asked after, the missing word usually being why the clause did
-		// not frame.
+		// not frame. Remember trusted stuck text so an autonomous curiosity
+		// question on the conversation channel can quote it for simplification.
+		if d.momentTrust(momentID) >= architectTrust {
+			d.lastStuckText = strings.TrimSpace(raw)
+		}
 		return d.admitLost(frame), nil
 	}
 }

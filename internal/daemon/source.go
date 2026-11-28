@@ -36,13 +36,17 @@ const (
 	// full trust, so only the architect (the master key, or the untagged operator) may
 	// vouch, and a peer cannot talk its own trust up.
 	trustAuthorityFloor = architectTrust
-	// The nightly trust-learning rates: a source's trust follows its record. A night of
-	// unchallenged claims restores a little (slow to build), a night of claims GOLEM has
-	// grounded otherwise costs more (fast to lose), each capped so trust is sticky.
-	trustRiseRate       = 0.04
-	trustDropRate       = 0.30
-	maxNightlyTrustRise = 0.05
-	maxNightlyTrustDrop = 0.25
+	// The nightly trust-learning rates: a source's trust follows its record.
+	// Grounded corroboration (when GOLEM observes or the operator confirms the
+	// same claim) lifts trust faster than a merely unchallenged night; a claim
+	// GOLEM has grounded otherwise costs more (fast to lose), each capped so
+	// trust is sticky.
+	trustRiseRate              = 0.04
+	trustConfirmRate           = 0.12
+	trustDropRate              = 0.30
+	maxNightlyTrustRise        = 0.05
+	maxNightlyTrustConfirmRise = 0.12
+	maxNightlyTrustDrop        = 0.25
 	// trustFloorLearned keeps a repeatedly-contradicted source recoverable rather than
 	// gone; trustCeilingLearned caps what the record alone earns, so full trust stays an
 	// explicit grant the architect makes, never one a source talks itself into.
@@ -335,7 +339,7 @@ func (d *Daemon) growSourceTrust() {
 		if err != nil {
 			continue
 		}
-		total, contradicted := 0, 0
+		total, contradicted, corroborated := 0, 0, 0
 		for _, m := range moms {
 			// Judge the source on the night's own claims, weighed against what GOLEM
 			// grounds now, rather than re-litigating its whole record every night, which
@@ -352,6 +356,8 @@ func (d *Daemon) growSourceTrust() {
 			ag := &memory.Fragment{ID: a}
 			if d.propositionDenied(ag, rel, p) || d.propositionDeniedCategorically(ag, rel, p) {
 				contradicted++
+			} else if d.propositionCorroborated(a, rel, p, m.ID) {
+				corroborated++
 			}
 		}
 		if total == 0 {
@@ -359,9 +365,15 @@ func (d *Daemon) growSourceTrust() {
 		}
 		cur := d.sourceTrust(s.ID)
 		badFrac := float64(contradicted) / float64(total)
-		delta := trustRiseRate*(1-badFrac) - trustDropRate*badFrac
-		if delta > maxNightlyTrustRise {
-			delta = maxNightlyTrustRise
+		confirmFrac := float64(corroborated) / float64(total)
+		unchallengedFrac := float64(total-contradicted-corroborated) / float64(total)
+		delta := trustConfirmRate*confirmFrac + trustRiseRate*unchallengedFrac - trustDropRate*badFrac
+		maxRise := maxNightlyTrustRise
+		if corroborated > 0 {
+			maxRise = maxNightlyTrustConfirmRise
+		}
+		if delta > maxRise {
+			delta = maxRise
 		}
 		if delta < -maxNightlyTrustDrop {
 			delta = -maxNightlyTrustDrop
@@ -385,4 +397,27 @@ func (d *Daemon) growSourceTrust() {
 		}
 		d.event(events.Event{Ev: "trust", Cue: s.Content, Weight: next})
 	}
+}
+
+// propositionCorroborated reports whether another moment trusted at full
+// authority (observed directly or confirmed by the operator) supports the same
+// proposition (agentID, relContent, patientID).
+func (d *Daemon) propositionCorroborated(agentID uint64, relContent string, patientID uint64, excludeMoment uint64) bool {
+	agEdges, err := d.store.LinksToRel([]uint64{agentID}, memory.RelAgent)
+	if err != nil {
+		return false
+	}
+	for _, e := range agEdges {
+		if e.From == excludeMoment {
+			continue
+		}
+		a, p, rel, ok := d.claimAt(e.From)
+		if !ok || a != agentID || p != patientID || rel != relContent {
+			continue
+		}
+		if d.momentTrust(e.From) >= architectTrust {
+			return true
+		}
+	}
+	return false
 }
