@@ -10,7 +10,7 @@ and any ambient sensors stay out of a taught concept's company.
 ## In a container
 
     docker build -t golem:latest .
-    docker run -d --name golem-brain \
+    docker run -d --restart unless-stopped --name golem-brain \
       -v "$(pwd)/teaching/always-online.json:/root/.golem/config.json:ro" golem:latest
     docker exec golem-brain env GAP=10 zsh /opt/curriculum.zsh
 
@@ -157,9 +157,12 @@ read from `curriculum-order.txt` rather than alphabetically.
 
     GAP=1 BLOCKGAP=6 bash teaching/grow.sh <label> teaching/ostensive.json
 
-Teaches every scene in `curriculum-order.txt` from an empty brain, checkpointing
-after each one, and closes with the spine rehearsal. The config argument decides
-which engine behaviour the brain is grown under and is recorded with it;
+Teaches every scene in `curriculum-order.txt` (54 scenes) from an empty brain, checkpointing
+after each one, and closes with the spine rehearsal unless `REHEARSE=0` is set (consolidated
+sleep now spares established semantic structure across nights; `REHEARSE=0` skips the closing
+replay pass). Pass `BUILD=0 IMAGE=golem:grow` to reuse a frozen engine image across matched
+comparison arms, and `RESUME=1` to resume an interrupted run from its last unbroken checkpoint.
+The config argument decides which engine behaviour the brain is grown under and is recorded with it;
 `teaching/ostensive.json` and `always-online.json` carry different readings, so pick
 deliberately. Both write out the five the deliverable brains were grown under
 (`ostensive_core_enabled`, `ostensive_naming_enabled`, `resolve_to_own_concept_enabled`,
@@ -231,12 +234,13 @@ than falling to false, so a control has to say so explicitly.
   standing configs, described under Growing one from empty: the readings a grow
   is run under, and the control arm to measure them against.
 - `more-menagerie.zsh`, `body-parts.zsh`, `dishes-and-drinks.zsh`, `trades.zsh`,
-  `stuffs.zsh`, `kitchen-and-play.zsh` show the hundred and nineteen words the
-  older scenes named a kind for and never put in front of the eye. A word with no
-  percept has nothing to mean: before these, `bat` was named for a Turkish word
-  for the moon and every question about one was answered about the moon. Grown
-  from empty against the same corpus without them, they are worth about a seventh
-  of the whole question set, which is more than any engine setting has moved it.
+  `stuffs.zsh`, `kitchen-and-play.zsh`, `places-shown.zsh` show the previously
+  unshown nouns and 50 named places on their own percepts so words own concrete
+  referents instead of being captured by unrelated scene-mates.
+- `thing-over-things.zsh`, `rungs-remaining.zsh` revisit existing percepts under
+  missing superordinate and intermediate rungs (`thing`, `object`, `furniture`,
+  `garment`, `vessel`, and similar mid-level kinds) so climbed recall reaches
+  the upper taxonomy.
 - `make-probes.py` writes `probes.tsv`, the question set, from what the corpus
   teaches: a membership it states directly or up the chain, a denial drawn only
   between categories that cannot both hold, and what a shown thing is called. Ask

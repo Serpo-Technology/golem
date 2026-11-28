@@ -12,28 +12,30 @@ import (
 )
 
 // A source is who spoke on the talking channel. GOLEM does not accept every voice
-// equally: it weighs a telling by how far it trusts the source. The architect holds
-// a master key and is trusted outright; a peer that watches the channel (an LLM)
-// declares its name and is heard at that source's trust, low until the architect
-// raises it. Trust lives in the graph as a self-edge weight on a source node
-// (RelTrust), auditable and adjustable like any other weight, and a told moment is
-// tagged with its source (RelSource) so a proposition is auditable back to who said it.
+// equally: it weighs a telling by how far it trusts the source. The architect
+// authenticates via Ed25519 signature (or local unix socket) and is trusted
+// outright; any external speaker watching the channel (a person, an LLM, or any
+// other AI) declares its name via --source and is heard at that source's trust,
+// low until the architect raises it or corroboration earns standing. Trust lives
+// in the graph as a self-edge weight on a source node (RelTrust), auditable and
+// adjustable like any other weight, and a told moment is tagged with its source
+// (RelSource) so every proposition is auditable back to who said it.
 
 const (
-	// architectSource is the local operator and the master-key holder, trusted outright.
+	// architectSource is the local operator and architect key holder, trusted outright.
 	architectSource = "architect"
-	// architectTrust is full trust: a master-key telling writes as firmly as a
+	// architectTrust is full trust: an architect telling writes as firmly as a
 	// grounded observation would.
 	architectTrust = 1.0
 	// defaultSourceTrust is where a newly met, declared source starts: low, so its
 	// tellings enter defeasibly and earn weight only by corroboration or by the
 	// architect raising it. Above the store link floor so a single telling still lands.
 	defaultSourceTrust = 0.3
-	// trustStep is how far one spoken trust move shifts a source's trust, so "trust the
-	// llm" nudges it up and "doubt the llm" down, repeatable rather than absolute.
+	// trustStep is how far one spoken trust move shifts a source's trust, so "trust
+	// <source>" nudges it up and "doubt <source>" down, repeatable and bounded.
 	trustStep = 0.2
 	// trustAuthorityFloor is how trusted a speaker must be to change whom GOLEM trusts:
-	// full trust, so only the architect (the master key, or the untagged operator) may
+	// full trust, so only the architect (signed request or untagged local operator) may
 	// vouch, and a peer cannot talk its own trust up.
 	trustAuthorityFloor = architectTrust
 	// The nightly trust-learning rates: a source's trust follows its record.
@@ -52,7 +54,7 @@ const (
 	// explicit grant the architect makes, never one a source talks itself into.
 	trustFloorLearned   = 0.05
 	trustCeilingLearned = 0.9
-	// sourceTemplate namespaces source nodes so a source named "llm" never collides
+	// sourceCategory namespaces source nodes so a peer source name never collides
 	// with a content concept of the same name, and consolidation can pass them over.
 	sourceCategory = "source"
 )
@@ -63,8 +65,9 @@ func sourceTemplate(name string) string { return "source:" + name }
 // at a low starting trust so a newly met voice is heard defeasibly until the architect
 // raises it or corroboration earns it. The node is namespaced and categorised so it is
 // never read as a content concept and is spared the nightly consolidation, its trust
-// standing as a structural fact. The architect is not a node: its full trust is
-// conferred by the master key, so no keyless client can claim it by declaring the name.
+// standing as a structural fact. The architect is not a node: full trust is
+// conferred by the architect Ed25519 signature (or local unix socket), so no
+// unsigned client can claim it by declaring the name.
 func (d *Daemon) ensureSource(name string) (*memory.Fragment, error) {
 	tpl := sourceTemplate(name)
 	c, err := d.store.ConceptByTemplate(tpl)
@@ -118,7 +121,7 @@ func (d *Daemon) setSourceTrust(name string, level float64) error {
 
 // resolveSpeaker reads who is speaking from a request and returns the source name
 // and its trust. A declared source is that peer, heard at its stored trust,
-// whatever transport carried it: a transducer relaying an LLM's words signs the
+// whatever transport carried it: a transducer relaying a peer's words signs the
 // connection, but the words are still the peer's. A source-less request is the
 // architect, whether the local operator on the socket or a signed request from
 // afar; an unsigned source-less request over the network never reaches here,
@@ -148,13 +151,14 @@ func (d *Daemon) tagMomentSource(momentID uint64, name string) {
 	}
 }
 
-// planTrustMove handles talking about whom to believe: "trust the llm", "I doubt the
-// llm", and their Turkish and Latin forms, all routed off the grounded speech-act verb
-// the graph marks. It reaches the trust the graph holds through language rather than an
-// out-of-band command. Only a trusted speaker may move trust: the change is authorized
-// by WHO is speaking (the master key, or the untagged operator), so a peer cannot vouch
-// for itself. A doubt aimed at a proposition rather than a source ("I doubt that a dog
-// chased a zebra") names no source here and is left to the belief path.
+// planTrustMove handles talking about whom to believe: "trust <source>", "I doubt
+// <source>", and their Turkish and Latin forms, all routed off the grounded speech-act
+// verb the graph marks. It reaches the trust the graph holds through language rather
+// than an out-of-band command. Only a trusted speaker may move trust: the change is
+// authorized by WHO is speaking (the architect signature, or the untagged local
+// operator), so a peer cannot vouch for itself. A doubt aimed at a proposition rather
+// than a source ("I doubt that a dog chased a zebra") names no source here and is left
+// to the belief path.
 func (d *Daemon) planTrustMove(frame grammar.Frame, raw string, momentID uint64) (string, bool) {
 	raise := frame.Speech == "trust"
 	lower := frame.Speech == "doubt"
@@ -171,7 +175,7 @@ func (d *Daemon) planTrustMove(frame grammar.Frame, raw string, momentID uint64)
 	if d.momentTrust(momentID) < trustAuthorityFloor {
 		return "I decide whom to trust with the architect, not on my own.", true
 	}
-	if frame.Negate { // "do not trust the llm" inverts the move
+	if frame.Negate { // "do not trust <source>" inverts the move
 		raise, lower = lower, raise
 	}
 	src, err := d.ensureSource(name)
@@ -215,9 +219,9 @@ func sourceNameFrom(phrase string) string {
 	return f[0]
 }
 
-// speechComplement reads the object after the speech verb of a bare move ("trust the
-// llm" -> "the llm"), the fallback when the frame did not carry the patient. A leading
-// participant ("I trust the llm") is dropped so the verb-led remainder stands.
+// speechComplement reads the object after the speech verb of a bare move ("trust
+// alice" -> "alice"), the fallback when the frame did not carry the patient. A leading
+// participant ("I trust alice") is dropped so the verb-led remainder stands.
 func speechComplement(raw string) string {
 	f := strings.Fields(strings.ToLower(strings.Trim(raw, " ?.!")))
 	if len(f) > 0 && (f[0] == "i" || f[0] == "you" || f[0] == "we") {

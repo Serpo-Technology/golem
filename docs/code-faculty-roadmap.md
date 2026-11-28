@@ -19,6 +19,18 @@ representation they compile to, and connect both to what GOLEM knows, never to
 
 ## Current state
 
+> **Note (2026-11-28).** Go AST comprehension and verified AST logic patching are
+> now implemented alongside the expression/synthesis faculty below:
+> `internal/code/astgraph.go` parses Go files and packages via `go/parser` and
+> `go/types` (`ParseGoAST`, `ParsePackageAST`) and provides syntax-verified AST
+> splicers (`InsertGuardClause`, `ReplaceReturnExpr`, `ReplaceFuncBody`).
+> `internal/daemon/ast_codegraph.go` persists function signatures, callees, and
+> ordered control-flow nodes into durable `KindCodeNode` subgraphs surviving
+> sleep (`IndexGoSource`, `IndexGoPackage`, `InspectGoFunction`) and wires
+> `proposeLogicPatch` through isolated `selfbuild.Build` compilation/tests and
+> multi-factor `judgeFitness()` before staging a candidate binary for operator
+> deployment.
+
 > **Note (2026-06-22).** The baseline below is the original starting point. The
 > faculty has since grown well past it, and the per-session record of what is
 > built lives in the training log rather than here. In short, beyond this

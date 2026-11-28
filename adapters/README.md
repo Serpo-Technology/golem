@@ -8,9 +8,9 @@ only things you swap.
 ```
   host (these adapters)                      container (the brain)
    mic  -> speech recognizer -\
-   cam  -> captioner ----------\-- tell / observe -->  golem run
-   files / metrics ------------/                        text in, reason,
-   speaker <- text to speech -\                         text out + events
+   cam  -> raw image (see) ----\-- tell / observe / see --> golem run
+   files / metrics ------------/                             text & pixels in,
+   speaker <- text to speech -\                              reason, text out
    screen / notify <-----------\-- reply / event stream <--
             `------------------ TCP: docker -p 127.0.0.1:7777:7777 ------------'
 ```
@@ -86,46 +86,24 @@ in any language: open the TCP socket, send a line, read a line.
 
 ## Eyes: showing GOLEM a real image
 
-Perception is not an adapter here; it is in the engine. `golem see <imagefile>` sends the
-raw bytes to the brain, and the brain works out for itself, by plain measurement over the
-pixels, the interpretable attributes its captions are made of, the dominant colour, the
-gross shape, the lightness, and renders the percept in its own words:
+Perception lives inside the Go engine (`internal/daemon/vision.go` and `internal/daemon/vision_cv.go`), with no external vision captioner. `golem see <imagefile>` sends the raw image bytes to the brain, and the brain measures interpretable visual attributes directly from the pixels: dominant colour, lightness, gross shape, texture, 12-bin HSV histogram, Sobel edge density, circularity/contour class, 4-connected region segmentation, spatial layout, and frame-diff motion. Those classical CV descriptors attach to the perceived moment as `KindFeature` nodes tagged `observed`, and GOLEM renders the percept in its own words and recognizes it by resemblance:
 
 ```
 golem see redball.png
 # I see a round red form. It looks like a round red ball.
 ```
 
-No outside model describes the picture: the description is GOLEM's, computed in
-`internal/daemon/vision.go`, so what it sees is a percept it can reason over and
-recognize by resemblance like anything it was shown by hand. The head noun is left
-generic (a "form") because naming the kind is recognition's job, its own resemblance walk
-over the features it made out, not the eye's. The raw image is kept content-addressed
-beside the percept and shown by `golem recall` as a `saw:` line, so a memory is auditable
-back to the actual picture. This is deliberately a first, coarse eye; finer attributes,
-and colour words learned by grounding rather than given, are where it grows.
+No outside model describes the picture: the description and descriptors are computed in-process by GOLEM, so what it sees is a percept it can reason over and recognize by resemblance like anything it was shown by hand. The head noun stays generic (a "form") because naming the kind is recognition's job. The raw image is kept content-addressed beside the percept and shown by `golem recall` as a `saw:` line, so every visual memory stays auditable back to the actual picture. Colour words and category boundaries are learned from experience when told right after seeing (`"its colour is crimson"`).
 
-## Talking to GOLEM as an LLM peer
+## Talking to GOLEM as a peer source
 
-An LLM can learn GOLEM by conversing with it on the same channel a person uses: it
-watches what GOLEM says and answers, and GOLEM weighs the answers by how far it trusts
-that source. GOLEM already asks on its own, so the peer mostly answers its questions.
+Any external speaker (a person, an LLM, or any AI of any architecture) converses with GOLEM on the same normal conversation channel via `--source <name>`. GOLEM treats all named peer sources uniformly, weighing each speaker's claims by its stored trust (`RelTrust`) and voicing curiosity or clarification questions onto the `say` stream when pursuing a learning goal.
 
-- Watch the conversation: `golem watch` streams both sides, labelled by who spoke.
-- Speak as the peer: `golem tell --source llm "a zebra is an animal"`. Declaring a
-  source means GOLEM hears it as that peer, not the operator, at that source's trust.
-- Set trust (needs the architect's signature, so `GOLEM_PRIVATE_KEY` is set):
-  `golem trust llm 0.6`. A newly met source starts low, so its claims enter
-  defeasibly and never overwrite what GOLEM grounded; the architect raises trust
-  for a source to believe more, lowers it to doubt.
+- Watch the conversation: `golem watch` streams both sides, labelled by who spoke, including GOLEM's own curiosity questions.
+- Speak as a named source: `golem tell --source <name> "a zebra is an animal"`. Declaring a source means GOLEM hears it at that source's trust rather than full architect authority.
+- Set trust (needs the architect's signature, so `GOLEM_PRIVATE_KEY` is set): `golem trust <name> 0.6`, or by talking (`"trust <name>"`, `"I doubt <name>"`). A newly met source starts low (`0.3`), so its claims enter defeasibly and never overwrite what GOLEM grounded; nightly trust learning raises a source's trust faster when grounded or operator observations corroborate its claims, drops it sharply on contradictions, and caps earned trust below full architect authority (`0.9`).
 
-Brief for the LLM (the prompt the architect gives the tasked model): you are teaching
-a young learner that only understands simple present-tense statements. Speak only in
-short sentences it can parse: "X is a Y", "X is bigger than Y", or subject-verb-object
-("a zebra eats grass"). Introduce at most one new noun per turn, and tie it to words
-the learner already knows (read its lexicon with `golem concepts`). No abstract prose,
-no lists, no clauses. Answer its questions in that register; when it asks "what is X",
-say what X is with one known category or property.
+Register brief for an external teacher (human or AI): GOLEM parses clean declarative statements (`"a X is a Y"`, `"a X is bigger than a Y"`, `"a zebra eats grass"`) and structured multi-clause procedures (`"when X, first A then B, otherwise C"`). Introduce at most one new noun per turn and tie it to words GOLEM already knows (`golem concepts`). Answer its curiosity questions in that register; when it asks `"what is X"`, state what X is with one known category or property.
 
 ## Safety
 
