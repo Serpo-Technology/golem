@@ -347,6 +347,9 @@ type ChannelsConfig struct {
 	// WatchURLs lists pages fetched periodically; their stripped text arrives
 	// on the web channel, which is untrusted by default.
 	WatchURLs []string `json:"watch_urls"`
+	// APISenses lists HTTP/JSON API endpoints polled as labeled sensory
+	// channels (for example: service health checks, metrics, or CI status).
+	APISenses []APISenseConfig `json:"api_senses,omitempty"`
 	// Screen reports the frontmost application as a symbolic stream on the
 	// screen channel (System Events on macOS, the X11 active window on Linux);
 	// a headless host or a container has none.
@@ -358,6 +361,19 @@ type ChannelsConfig struct {
 	// the choice to the adapter. golem voice adjusts both voice fields at
 	// runtime.
 	VoiceName string `json:"voice_name"`
+}
+
+// APISenseConfig defines one external HTTP/JSON API endpoint polled as a named
+// sensory channel. Observations route through the normal predictor, calibrator,
+// and UntrustedChannels gates like any other sense.
+type APISenseConfig struct {
+	Channel    string            `json:"channel"`
+	URL        string            `json:"url"`
+	Method     string            `json:"method,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Fields     []string          `json:"fields,omitempty"`
+	PollSec    float64           `json:"poll_sec,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
 }
 
 func Default() Config {

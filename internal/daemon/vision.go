@@ -131,6 +131,7 @@ type sighting struct {
 	shape   string
 	texture string // a coarse pattern: striped, spotted, patterned, or none
 	mime    string
+	cv      VisualDescriptors
 }
 
 // measure reads an image into a sighting: the interpretable attributes worked out from
@@ -153,7 +154,8 @@ func (d *Daemon) measure(data []byte) (sighting, bool) {
 		fg, box, fill = allPixels(px)
 	}
 	c := meanColor(fg)
-	return sighting{color: c, cell: d.classifyColour(c), shape: shapeWord(box, fill), texture: measureTexture(img), mime: "image/" + format}, true
+	cv := extractVisualDescriptors(px, fg, box, fill, bg, d.lastVisionLum)
+	return sighting{color: c, cell: d.classifyColour(c), shape: shapeWord(box, fill), texture: measureTexture(img), mime: "image/" + format, cv: cv}, true
 }
 
 // measureTexture reads the coarse pattern on a grid finer than colour and shape use, so

@@ -87,6 +87,7 @@ type Daemon struct {
 	lastGoalAsk   time.Time
 	askedGoals    map[string]bool
 	lastStuckText string
+	lastVisionLum []float64
 
 	// pendingRetune is the one self-tuning wish the nightly review may hold
 	// at a time: formed from the experiment trail, built by the retune act
@@ -1755,6 +1756,25 @@ func (d *Daemon) startSensors() {
 		go senses.WebSensor(ch.WatchURLs, d.cfg.WebPoll(), d.obs, d.stop, d.dropCounter("web"))
 		active = append(active, fmt.Sprintf("web(%d urls, untrusted)", len(ch.WatchURLs)))
 	}
+	for _, api := range ch.APISenses {
+		if strings.TrimSpace(api.URL) == "" {
+			continue
+		}
+		chName := strings.TrimSpace(api.Channel)
+		if chName == "" {
+			chName = "api"
+		}
+		go senses.APISensor(senses.APISenseSpec{
+			Channel: chName,
+			URL:     api.URL,
+			Method:  api.Method,
+			Headers: api.Headers,
+			Fields:  api.Fields,
+			Poll:    time.Duration(api.PollSec * float64(time.Second)),
+			Timeout: time.Duration(api.TimeoutSec) * time.Second,
+		}, d.obs, d.stop, d.dropCounter(chName))
+		active = append(active, chName)
+	}
 	if ch.Screen {
 		go senses.ScreenSensor(d.obs, d.stop, d.dropCounter("screen"))
 		active = append(active, "screen")
@@ -1925,6 +1945,11 @@ func (d *Daemon) process(o senses.Observation, forced, bind bool) wire.ObserveRe
 	// was mislabeled ambient from silently losing its naming bind). An empty ambient list (every
 	// existing brain) makes this false, leaving the attended path byte-identical.
 	ambient := !forced && d.cfg.Ambient(o.Channel)
+	// An untrusted open-world channel (web) is strictly quarantined from
+	// working-memory focus, recent episodic adjacency, and action grounding:
+	// its lines encode lightly and grow vocabulary, but can never link to
+	// recent trusted actions, hijack attention anchors, or cue habits.
+	untrusted := !forced && d.cfg.Untrusted(o.Channel)
 
 	// Cross-episode de-duplication, on a sub-conscious channel only. A percept already
 	// taken in during this episode (no gap longer than the episode window since it was
@@ -2017,11 +2042,12 @@ func (d *Daemon) process(o senses.Observation, forced, bind bool) wire.ObserveRe
 		// A moment whose shape has a concept warms that concept: experience
 		// keeps working memory pointed at what is happening. The warming scales
 		// with the concept's information, so a high-frequency low-information
-		// node cannot pull the inner loop above real knowledge. A sub-conscious
-		// trace never warms the workspace: it is below attention by definition,
-		// and a background ambient trace stays out for the same reason.
-		if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
-			d.ws.excite(c.ID, exciteEncode*infoScale(c.Surprise))
+		// node cannot pull the inner loop above real knowledge. Sub-conscious,
+		// background ambient, and untrusted web traces never warm the workspace.
+		if !untrusted {
+			if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
+				d.ws.excite(c.ID, exciteEncode*infoScale(c.Surprise))
+			}
 		}
 		d.event(events.Event{Ev: "encode", Channel: o.Channel, ID: id, Bits: bits, Tpl: wire.Clip(tpl, 120)})
 		fmt.Fprintf(d.out, "[!] %.2f bits  %-8s %q -> %q  NA=%.2f  #%d\n",
@@ -2029,12 +2055,11 @@ func (d *Daemon) process(o senses.Observation, forced, bind bool) wire.ObserveRe
 	}
 
 	// Episodic adjacency and the naming window are attention-level: only attended
-	// moments link to the recent past, enter it, and can be what a spoken name
-	// points at. A sub-conscious trace stays out, so ambient repetition can neither
-	// crowd conscious moments out of the recent window nor capture an ostension; a
-	// background ambient observation stays out too, so a monitoring band can never
-	// become the temporal company that leaks into an attended concept's signature.
-	if bind && !subliminal && !ambient {
+	// trusted moments link to the recent past, enter it, and can be what a spoken
+	// name points at. Sub-conscious, ambient, and untrusted web observations stay
+	// strictly out so open-world text can never link to shell commands or hijack
+	// ostensive naming.
+	if bind && !subliminal && !ambient && !untrusted {
 		if linked := d.linkMoment(frag); len(linked) > 0 {
 			fmt.Fprintf(d.out, "      ~ #%d linked to %s\n", id, fmtIDs(linked))
 		}
@@ -2740,6 +2765,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if res.FragmentID == 0 {
 			return wire.Response{Error: "the percept could not be stored; check the daemon log"}, false, false
 		}
+		d.attachVisualFeatures(res.FragmentID, sight)
 		if d.media != nil {
 			if hash, err := d.media.Put(req.Media); err != nil {
 				fmt.Fprintf(d.out, "media store error: %v\n", err)

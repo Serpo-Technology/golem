@@ -1,0 +1,435 @@
+package daemon
+
+import (
+	"math"
+	"sort"
+	"time"
+
+	"golem/internal/events"
+	"golem/internal/memory"
+)
+
+// Deterministic classical computer vision descriptors computed directly inside
+// the Go engine over sampled pixel grids, with zero external models or
+// captioners. Extracted descriptors attach directly to perceived moments as
+// interpretable KindFeature graph nodes (RelFeature) so colour distributions,
+// edges, contour geometry, segmented regions, spatial arrangements, and
+// frame-to-frame visual motion remain inspectable in memory instead of being
+// discarded at the text-render step.
+
+// VisualRegion is one connected foreground component segmented from the grid.
+type VisualRegion struct {
+	Area  int
+	CX    float64 // normalized horizontal centroid in [0, 1]
+	CY    float64 // normalized vertical centroid in [0, 1]
+	Color string
+	Box   [4]int
+}
+
+// VisualDescriptors holds deterministic classical CV measurements for one seen
+// image.
+type VisualDescriptors struct {
+	// HSVHist stores 8 hue bins (red, orange, yellow, green, cyan, blue,
+	// purple, pink) followed by 4 achromatic/saturation bins (dark, mid,
+	// bright, vivid), normalized over foreground pixels.
+	HSVHist       [12]float64
+	EdgeDensity   float64
+	EdgeBand      string
+	Circularity   float64
+	ContourKind   string
+	Regions       []VisualRegion
+	SpatialLayout string
+	FrameDelta    float64 // mean abs luminance diff against previous frame; -1 if none
+	MotionBand    string
+	LumGrid       []float64
+}
+
+var hsvBinNames = [8]string{"red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"}
+
+const (
+	sobelEdgeThresh     = 0.22
+	minRegionCells      = 4
+	maxReportedRegions  = 6
+	hsvFeatureThreshold = 0.18
+)
+
+// extractVisualDescriptors computes HSV histograms, Sobel edge density,
+// contour circularity/shape, 4-connected region segmentation, spatial
+// arrangement, and frame-diff motion from the sampled grid.
+func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]float64, prevLum []float64) VisualDescriptors {
+	var desc VisualDescriptors
+	desc.FrameDelta = -1
+	if len(px) == 0 {
+		return desc
+	}
+
+	cols, rows := 0, 0
+	for _, p := range px {
+		if p.x+1 > cols {
+			cols = p.x + 1
+		}
+		if p.y+1 > rows {
+			rows = p.y + 1
+		}
+	}
+	if cols == 0 || rows == 0 {
+		return desc
+	}
+
+	lum := make([]float64, cols*rows)
+	grid := make([]pixel, cols*rows)
+	for _, p := range px {
+		idx := p.y*cols + p.x
+		grid[idx] = p
+		lum[idx] = 0.299*p.r + 0.587*p.g + 0.114*p.b
+	}
+	desc.LumGrid = lum
+
+	// 1. Frame-diff change detection when a same-size previous frame exists.
+	if len(prevLum) == len(lum) {
+		var diff float64
+		for i := range lum {
+			diff += math.Abs(lum[i] - prevLum[i])
+		}
+		desc.FrameDelta = diff / float64(len(lum))
+		switch {
+		case desc.FrameDelta < 0.03:
+			desc.MotionBand = "static"
+		case desc.FrameDelta < 0.15:
+			desc.MotionBand = "subtle"
+		default:
+			desc.MotionBand = "major"
+		}
+	}
+
+	// 2. HSV histogram over foreground pixels.
+	if len(fg) > 0 {
+		var chromaN, totalN float64
+		for _, p := range fg {
+			totalN++
+			maxc := math.Max(p.r, math.Max(p.g, p.b))
+			minc := math.Min(p.r, math.Min(p.g, p.b))
+			var sat float64
+			if maxc > 0 {
+				sat = (maxc - minc) / maxc
+			}
+			if sat < 0.16 {
+				switch {
+				case maxc < 0.25:
+					desc.HSVHist[8]++ // dark
+				case maxc < 0.72:
+					desc.HSVHist[9]++ // mid
+				default:
+					desc.HSVHist[10]++ // bright
+				}
+				continue
+			}
+			chromaN++
+			if sat >= 0.55 {
+				desc.HSVHist[11]++ // vivid
+			}
+			h := hue(p.r, p.g, p.b, maxc, minc)
+			desc.HSVHist[hsvHueBin(h)]++
+		}
+		for i := range desc.HSVHist {
+			desc.HSVHist[i] /= totalN
+		}
+		_ = chromaN
+	}
+
+	// 3. Sobel edge magnitude density across interior grid pixels.
+	if cols >= 3 && rows >= 3 {
+		edges, interior := 0, 0
+		for y := 1; y < rows-1; y++ {
+			for x := 1; x < cols-1; x++ {
+				tl := lum[(y-1)*cols+(x-1)]
+				tc := lum[(y-1)*cols+x]
+				tr := lum[(y-1)*cols+(x+1)]
+				ml := lum[y*cols+(x-1)]
+				mr := lum[y*cols+(x+1)]
+				bl := lum[(y+1)*cols+(x-1)]
+				bc := lum[(y+1)*cols+x]
+				br := lum[(y+1)*cols+(x+1)]
+				gx := -tl + tr - 2*ml + 2*mr - bl + br
+				gy := -tl - 2*tc - tr + bl + 2*bc + br
+				mag := math.Sqrt(gx*gx+gy*gy) / 4.0
+				if mag >= sobelEdgeThresh {
+					edges++
+				}
+				interior++
+			}
+		}
+		if interior > 0 {
+			desc.EdgeDensity = float64(edges) / float64(interior)
+		}
+		switch {
+		case desc.EdgeDensity < 0.04:
+			desc.EdgeBand = "smooth"
+		case desc.EdgeDensity < 0.16:
+			desc.EdgeBand = "crisp"
+		default:
+			desc.EdgeBand = "detailed"
+		}
+	}
+
+	// 4. Foreground mask for contour circularity and 4-connected segmentation.
+	fgMask := make([]bool, cols*rows)
+	for _, p := range fg {
+		fgMask[p.y*cols+p.x] = true
+	}
+
+	if len(fg) > 0 {
+		perim := 0
+		for _, p := range fg {
+			if p.x == 0 || !fgMask[p.y*cols+(p.x-1)] ||
+				p.x == cols-1 || !fgMask[p.y*cols+(p.x+1)] ||
+				p.y == 0 || !fgMask[(p.y-1)*cols+p.x] ||
+				p.y == rows-1 || !fgMask[(p.y+1)*cols+p.x] {
+				perim++
+			}
+		}
+		if perim > 0 {
+			desc.Circularity = (4 * math.Pi * float64(len(fg))) / float64(perim*perim)
+		}
+		desc.ContourKind = classifyContour(box, fill, desc.Circularity)
+	}
+
+	// 5. Connected-component segmentation and spatial layout.
+	visited := make([]bool, cols*rows)
+	type pt struct{ x, y int }
+	var regions []VisualRegion
+	for y := 0; y < rows; y++ {
+		for x := 0; x < cols; x++ {
+			idx := y*cols + x
+			if !fgMask[idx] || visited[idx] {
+				continue
+			}
+			// Do not segment a uniform full-frame swatch with no background contrast.
+			if colorDist(grid[idx].r, grid[idx].g, grid[idx].b, bg[0], bg[1], bg[2]) < visionFgDist {
+				continue
+			}
+			q := []pt{{x, y}}
+			visited[idx] = true
+			var comp []pixel
+			minX, minY, maxX, maxY := x, y, x, y
+			var sumX, sumY float64
+			for len(q) > 0 {
+				cur := q[0]
+				q = q[1:]
+				p := grid[cur.y*cols+cur.x]
+				comp = append(comp, p)
+				sumX += float64(cur.x)
+				sumY += float64(cur.y)
+				if cur.x < minX {
+					minX = cur.x
+				}
+				if cur.y < minY {
+					minY = cur.y
+				}
+				if cur.x > maxX {
+					maxX = cur.x
+				}
+				if cur.y > maxY {
+					maxY = cur.y
+				}
+				for _, dxy := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					nx, ny := cur.x+dxy[0], cur.y+dxy[1]
+					if nx < 0 || ny < 0 || nx >= cols || ny >= rows {
+						continue
+					}
+					nidx := ny*cols + nx
+					if fgMask[nidx] && !visited[nidx] {
+						visited[nidx] = true
+						q = append(q, pt{nx, ny})
+					}
+				}
+			}
+			if len(comp) < minRegionCells {
+				continue
+			}
+			mc := meanColor(comp)
+			regions = append(regions, VisualRegion{
+				Area:  len(comp),
+				CX:    sumX / (float64(len(comp)) * float64(cols)),
+				CY:    sumY / (float64(len(comp)) * float64(rows)),
+				Color: colorWord(mc),
+				Box:   [4]int{minX, minY, maxX, maxY},
+			})
+		}
+	}
+	sort.Slice(regions, func(i, j int) bool {
+		if regions[i].Area != regions[j].Area {
+			return regions[i].Area > regions[j].Area
+		}
+		return regions[i].CX < regions[j].CX
+	})
+	if len(regions) > maxReportedRegions {
+		regions = regions[:maxReportedRegions]
+	}
+	desc.Regions = regions
+	desc.SpatialLayout = classifySpatialLayout(regions)
+	return desc
+}
+
+func hsvHueBin(h float64) int {
+	switch {
+	case h >= 345 || h < 15:
+		return 0 // red
+	case h < 45:
+		return 1 // orange
+	case h < 70:
+		return 2 // yellow
+	case h < 155:
+		return 3 // green
+	case h < 195:
+		return 4 // cyan
+	case h < 255:
+		return 5 // blue
+	case h < 300:
+		return 6 // purple
+	default:
+		return 7 // pink
+	}
+}
+
+func classifyContour(box [4]int, fill, circularity float64) string {
+	w := float64(box[2]-box[0]) + 1
+	h := float64(box[3]-box[1]) + 1
+	if w <= 1 || h <= 1 {
+		return ""
+	}
+	switch {
+	case h >= 1.5*w:
+		return "tall"
+	case w >= 1.5*h:
+		return "long"
+	case fill >= visionSquareCap:
+		return "square"
+	case fill >= visionRoundFill && circularity >= 0.65:
+		return "round"
+	case fill >= 0.40 && fill < visionRoundFill:
+		return "triangular"
+	default:
+		return "irregular"
+	}
+}
+
+func classifySpatialLayout(regions []VisualRegion) string {
+	switch len(regions) {
+	case 0:
+		return ""
+	case 1:
+		r := regions[0]
+		switch {
+		case r.CX < 0.35:
+			return "left"
+		case r.CX > 0.65:
+			return "right"
+		case r.CY < 0.35:
+			return "top"
+		case r.CY > 0.65:
+			return "bottom"
+		default:
+			return "centered"
+		}
+	case 2:
+		dx := math.Abs(regions[0].CX - regions[1].CX)
+		dy := math.Abs(regions[0].CY - regions[1].CY)
+		if dx >= dy {
+			return "side_by_side"
+		}
+		return "stacked"
+	default:
+		return "scattered"
+	}
+}
+
+// visualFeatureWeights maps a sighting's classical CV descriptors to
+// interpretable feature names and strengths for direct storage as RelFeature
+// edges on the perceived fragment.
+func (s sighting) visualFeatureWeights() map[string]float64 {
+	feats := map[string]float64{}
+	if col := colorWord(s.color); col != "" {
+		feats["vis:color:"+col] = 0.9
+	}
+	for i, name := range hsvBinNames {
+		if w := s.cv.HSVHist[i]; w >= hsvFeatureThreshold {
+			feats["vis:hue:"+name] = w
+		}
+	}
+	if s.cv.HSVHist[11] >= 0.35 {
+		feats["vis:tone:vivid"] = s.cv.HSVHist[11]
+	}
+	if s.cv.ContourKind != "" {
+		feats["vis:shape:"+s.cv.ContourKind] = 0.85
+	} else if s.shape != "" {
+		feats["vis:shape:"+s.shape] = 0.85
+	}
+	if s.cv.EdgeBand != "" {
+		feats["vis:edge:"+s.cv.EdgeBand] = 0.7
+	}
+	if s.texture != "" {
+		feats["vis:texture:"+s.texture] = 0.8
+	} else {
+		feats["vis:texture:plain"] = 0.5
+	}
+	if len(s.cv.Regions) == 1 {
+		feats["vis:regions:single"] = 0.7
+	} else if len(s.cv.Regions) > 1 {
+		feats["vis:regions:multi"] = 0.8
+	}
+	if s.cv.SpatialLayout != "" {
+		feats["vis:spatial:"+s.cv.SpatialLayout] = 0.75
+	}
+	if s.cv.MotionBand != "" {
+		feats["vis:motion:"+s.cv.MotionBand] = 0.75
+	}
+	return feats
+}
+
+// attachVisualFeatures stores a sighting's classical CV descriptors directly
+// as interpretable KindFeature nodes linked to fragmentID via RelFeature, tags
+// the moment as EpistemicObserved, and updates the daemon's previous frame
+// buffer for motion detection.
+func (d *Daemon) attachVisualFeatures(fragmentID uint64, s sighting) {
+	if len(s.cv.LumGrid) > 0 {
+		d.lastVisionLum = s.cv.LumGrid
+	}
+	if fragmentID == 0 {
+		return
+	}
+	d.tagEpistemicKind(fragmentID, EpistemicObserved)
+	feats := s.visualFeatureWeights()
+	if len(feats) == 0 {
+		return
+	}
+	names := make([]string, 0, len(feats))
+	for k := range feats {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	nodes, err := d.store.FeatureNodesByName(names, time.Now())
+	if err != nil {
+		return
+	}
+	edges := make([]memory.LinkEdge, 0, len(names))
+	for _, nm := range names {
+		fid, ok := nodes[nm]
+		if !ok || fid == 0 {
+			continue
+		}
+		edges = append(edges, memory.LinkEdge{
+			From:   fragmentID,
+			To:     fid,
+			Rel:    memory.RelFeature,
+			Weight: feats[nm],
+		})
+	}
+	if len(edges) > 0 {
+		if err := d.store.SetLinkRelBatch(edges); err == nil {
+			for _, e := range edges {
+				d.event(events.Event{Ev: "link", From: e.From, To: e.To, Rel: e.Rel, Weight: e.Weight})
+			}
+		}
+	}
+}
