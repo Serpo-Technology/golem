@@ -2346,7 +2346,7 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	d.computeRuns = 0
 	d.triedConjectures = nil
 	_, woven := d.replay(d.lastSleep)
-	pruned, err := d.store.Sleep(d.cfg.NightlyDecay, d.cfg.PruneFloor)
+	pruned, err := d.store.SleepConsolidated(d.cfg.NightlyDecay, d.cfg.PruneFloor, groundsWeight, replayFloor)
 	if err != nil {
 		fmt.Fprintf(d.out, "sleep error: %v\n", err)
 		return 0, 0, 0
@@ -2473,7 +2473,7 @@ func (d *Daemon) shutdown(listener net.Listener, sock string) {
 	d.settleExecution()
 
 	d.replay(d.lastSleep)
-	pruned, err := d.store.Sleep(d.cfg.NightlyDecay, d.cfg.PruneFloor)
+	pruned, err := d.store.SleepConsolidated(d.cfg.NightlyDecay, d.cfg.PruneFloor, groundsWeight, replayFloor)
 	if err == nil {
 		d.sleeps++
 		fmt.Fprintf(d.out, "zzz final night %d: pruned %d fragment(s).\n", d.sleeps, pruned)

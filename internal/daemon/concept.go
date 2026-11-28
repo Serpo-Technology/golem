@@ -320,17 +320,48 @@ func (d *Daemon) growAbstractions() (born int) {
 			defer func() { d.absIdx = nil }()
 		}
 	}
+	// A word's ostensive salience, apart from its naming company: what it was pointed
+	// at when it was uttered to name something. A name concentrates it on one percept,
+	// a category spreads it across the members it was said over, so it tells the two
+	// apart where the uniform company, diluted by a lingering scene-mate, cannot.
+	// Read ahead of word loading so a word whose transient temporal links have faded
+	// still enters the pass through its surviving ostension edges.
+	ostPairs, err := d.store.OstensionPairs()
+	if err != nil {
+		fmt.Fprintf(d.out, "abstraction error: %v\n", err)
+		return 0
+	}
+	ostByWord := map[uint64]map[uint64]float64{}
+	ostTotal := map[uint64]float64{}
+	for _, p := range ostPairs {
+		if ostByWord[p.Word] == nil {
+			ostByWord[p.Word] = map[uint64]float64{}
+		}
+		ostByWord[p.Word][p.Concept] += p.Mass
+		ostTotal[p.Word] += p.Mass
+	}
+
 	byWord := map[uint64][]memory.NamingPair{}
 	wordIDs := make([]uint64, 0, len(pairs))
+	seenWord := map[uint64]bool{}
 	// A concept's total naming company, summed over every word that names it, is the
 	// denominator of the size-invariant concept-side share (mirrors growConcepts).
 	conceptTotal := map[uint64]float64{}
 	for _, p := range pairs {
-		if len(byWord[p.Word]) == 0 {
+		if !seenWord[p.Word] {
+			seenWord[p.Word] = true
 			wordIDs = append(wordIDs, p.Word)
 		}
 		byWord[p.Word] = append(byWord[p.Word], p)
 		conceptTotal[p.Concept] += p.Cooc
+	}
+	if d.cfg.OstensiveCoreEnabled {
+		for _, p := range ostPairs {
+			if !seenWord[p.Word] {
+				seenWord[p.Word] = true
+				wordIDs = append(wordIDs, p.Word)
+			}
+		}
 	}
 	words, err := d.store.FragmentsByIDs(wordIDs)
 	if err != nil {
@@ -371,25 +402,6 @@ func (d *Daemon) growAbstractions() (born int) {
 		}
 	}
 
-	// A word's ostensive salience, apart from its naming company: what it was pointed
-	// at when it was uttered to name something. A name concentrates it on one percept,
-	// a category spreads it across the members it was said over, so it tells the two
-	// apart where the uniform company, diluted by a lingering scene-mate, cannot.
-	ostPairs, err := d.store.OstensionPairs()
-	if err != nil {
-		fmt.Fprintf(d.out, "abstraction error: %v\n", err)
-		return 0
-	}
-	ostByWord := map[uint64]map[uint64]float64{}
-	ostTotal := map[uint64]float64{}
-	for _, p := range ostPairs {
-		if ostByWord[p.Word] == nil {
-			ostByWord[p.Word] = map[uint64]float64{}
-		}
-		ostByWord[p.Word][p.Concept] += p.Mass
-		ostTotal[p.Word] += p.Mass
-	}
-
 	// Cross-tongue corroboration of category membership. A category taught in two
 	// tongues over the same percepts has its real members in BOTH tongues' company,
 	// while a percept that kept the category word's company in one tongue only is an
@@ -403,6 +415,14 @@ func (d *Daemon) growAbstractions() (born int) {
 	seenConcept := map[uint64]bool{}
 	for _, ps := range byWord {
 		for _, p := range ps {
+			if !seenConcept[p.Concept] {
+				seenConcept[p.Concept] = true
+				conceptIDs = append(conceptIDs, p.Concept)
+			}
+		}
+	}
+	if d.cfg.OstensiveCoreEnabled {
+		for _, p := range ostPairs {
 			if !seenConcept[p.Concept] {
 				seenConcept[p.Concept] = true
 				conceptIDs = append(conceptIDs, p.Concept)
@@ -560,6 +580,71 @@ func (d *Daemon) growAbstractions() (born int) {
 				core = append(core, s)
 			}
 		}
+		// Surviving ostension edges outlive transient temporal links when
+		// OstensiveCoreEnabled is on. Any pointed-at percept whose temporal
+		// company has decayed still belongs to this word's ostensive core.
+		if ostensive {
+			inCore := make(map[uint64]bool, len(core))
+			for _, cs := range core {
+				inCore[cs.concept] = true
+			}
+			totalOst := ostTotal[w.ID]
+			for cid, mass := range ostended {
+				if inCore[cid] || abstractMember[cid] {
+					continue
+				}
+				core = append(core, coreShare{
+					concept: cid,
+					share:   mass / (totalOst + namesSmoothing),
+				})
+			}
+		}
+
+		tpl := "abs:" + w.Lang + ":" + w.Content
+		var c *memory.Fragment
+		if idx := d.absIdx; idx != nil {
+			c = idx.conceptByTemplate[tpl]
+		} else {
+			var err error
+			if c, err = d.store.ConceptByTemplate(tpl); err != nil {
+				fmt.Fprintf(d.out, "abstraction error: %v\n", err)
+				return born
+			}
+		}
+		// Standing class-over-class rungs have no ostension edge of their own.
+		// Once the transient temporal edge between a superordinate word and a
+		// subcategory fades, carry forward any still-standing rung (above one
+		// night's decay from absPwcFloor, strictly above retired rungs) into the
+		// coverage test below so covered taxonomy rungs persist while uncovered
+		// or retired ones still drop out.
+		if d.cfg.OstensiveCoreEnabled && c != nil {
+			const standingRungFloor = absPwcFloor * 0.95
+			if edges, err := d.store.LinksFromRel([]uint64{c.ID}, memory.RelGrounds); err == nil && len(edges) > 0 {
+				inCore := make(map[uint64]bool, len(core))
+				for _, cs := range core {
+					inCore[cs.concept] = true
+				}
+				candIDs := make([]uint64, 0, len(edges))
+				candWeight := make(map[uint64]float64, len(edges))
+				for _, e := range edges {
+					if e.To == c.ID || inCore[e.To] || e.Weight < standingRungFloor {
+						continue
+					}
+					candIDs = append(candIDs, e.To)
+					candWeight[e.To] = e.Weight
+				}
+				if len(candIDs) > 0 {
+					if frs, err := d.store.FragmentsByIDs(candIDs); err == nil {
+						for _, f := range frs {
+							if _, ok := abstractionLemma(f.Template); ok {
+								abstractMember[f.ID] = true
+								core = append(core, coreShare{concept: f.ID, share: candWeight[f.ID]})
+							}
+						}
+					}
+				}
+			}
+		}
 		sort.Slice(core, func(i, j int) bool { return core[i].concept < core[j].concept })
 		sort.Slice(companyCore, func(i, j int) bool { return companyCore[i].concept < companyCore[j].concept })
 		// A class earns its place inside a broader class by what it covers, never by the
@@ -603,17 +688,6 @@ func (d *Daemon) growAbstractions() (born int) {
 			core = kept
 		}
 
-		tpl := "abs:" + w.Lang + ":" + w.Content
-		var c *memory.Fragment
-		if idx := d.absIdx; idx != nil {
-			c = idx.conceptByTemplate[tpl]
-		} else {
-			var err error
-			if c, err = d.store.ConceptByTemplate(tpl); err != nil {
-				fmt.Fprintf(d.out, "abstraction error: %v\n", err)
-				return born
-			}
-		}
 		// The full conditions gate a mint; an existing abstraction keeps
 		// refreshing while its core stands, however the drift around it
 		// moves.
@@ -621,6 +695,17 @@ func (d *Daemon) growAbstractions() (born int) {
 		// word looks like a class is a fact about how its company spreads, and a word whose
 		// pointing happens to be thin is still a class if it was taught like one.
 		healthy := w.Count >= absMinSituations && len(companyCore) >= absRefreshFloor && maxShare < absConcentration
+		if !healthy && ostensive && w.Count >= absMinSituations && len(ostended) >= absRefreshFloor && ostTotal[w.ID] > 0 {
+			maxOstShare := 0.0
+			for _, mass := range ostended {
+				if s := mass / ostTotal[w.ID]; s > maxOstShare {
+					maxOstShare = s
+				}
+			}
+			if maxOstShare < absConcentration {
+				healthy = true
+			}
+		}
 		// A word that names a relation is a verb, every inflection of it too: its
 		// lived company is the relation's arguments, not a constellation, so
 		// abstracting it into a noun would only mint a shadow that shrouds the
@@ -633,13 +718,26 @@ func (d *Daemon) growAbstractions() (born int) {
 		for _, cs := range core {
 			coreIDs = append(coreIDs, cs.concept)
 		}
-		// The referent hunt below reads the company core, never the pointed-at one. Whether
-		// a word is a name is settled by how its company spreads over the percepts it might
-		// refer to, and narrowing that field to the pointing would hand a word whose whole
-		// ostension is one passing glance a firm name for the thing it glanced at.
-		namingIDs := make([]uint64, 0, len(companyCore))
+		// The referent hunt below reads the company core, plus any surviving ostended
+		// percepts when OstensiveCoreEnabled is on so a basic name or translation whose
+		// transient temporal links decayed still resolves its pointed-at referent and
+		// never abstracts over its own head percept.
+		namingIDs := make([]uint64, 0, len(companyCore)+len(ostended))
+		seenNaming := make(map[uint64]bool, len(companyCore)+len(ostended))
 		for _, cs := range companyCore {
-			namingIDs = append(namingIDs, cs.concept)
+			if !seenNaming[cs.concept] {
+				seenNaming[cs.concept] = true
+				namingIDs = append(namingIDs, cs.concept)
+			}
+		}
+		if ostensive {
+			for cid := range ostended {
+				if !seenNaming[cid] {
+					seenNaming[cid] = true
+					namingIDs = append(namingIDs, cid)
+				}
+			}
+			sort.Slice(namingIDs, func(i, j int) bool { return namingIDs[i] < namingIDs[j] })
 		}
 		named := d.headNamedPercepts(namingIDs)
 		// What the word was pointed at decides first, a basic name as much as a

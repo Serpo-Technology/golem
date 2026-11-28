@@ -134,6 +134,89 @@ func (s *Store) Reground(weight float64) (int, error) {
 	return int(n), err
 }
 
+// ReplaySemanticCore refreshes the episodic anchors of settled semantic
+// structure before nightly decay: conscious sensory prototypes grounded by an
+// existing concept, their concept-to-prototype grounds edges, and episodic
+// moments anchoring active propositions or scale comparisons. Unconsolidated
+// episodes, sub-conscious ambient traces (submass > 0), and retracted
+// propositions (whose role edges were removed) are untouched and still decay.
+func (s *Store) ReplaySemanticCore(groundsWeight, protoFloor float64) (int, error) {
+	total := int64(0)
+	// Refresh conscious sensory prototypes currently grounded by a concept so
+	// an earned percept prototype does not fade under the prune floor while
+	// daily experience moves to other domains.
+	res, err := s.db.Exec(`UPDATE fragments
+		SET weight = ?
+		WHERE kind = ?
+		  AND weight < ?
+		  AND submass = 0
+		  AND channel NOT IN (?, ?)
+		  AND id IN (
+			SELECT l.to_id
+			FROM links l
+			JOIN fragments c ON c.id = l.from_id
+			WHERE l.rel = ?
+			  AND c.kind = ?
+			  AND c.category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant', 'relation')
+		  )`,
+		protoFloor, KindEpisodic, protoFloor, utteranceChannel, thoughtChannel, RelGrounds, KindConcept)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	// Keep sensory concept-to-prototype grounds edges at or above groundsWeight
+	// so a living concept does not lose its only grounding edge during Sleep and
+	// die before Reground can re-attach it.
+	if _, err := s.db.Exec(`UPDATE links
+		SET weight = ?
+		WHERE rel = ?
+		  AND weight < ?
+		  AND from_id IN (
+			SELECT id FROM fragments
+			WHERE kind = ?
+			  AND category NOT IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant', 'relation')
+		  )
+		  AND to_id IN (
+			SELECT id FROM fragments
+			WHERE kind = ?
+			  AND channel NOT IN (?, ?)
+			  AND submass = 0
+		  )`,
+		groundsWeight, RelGrounds, groundsWeight, KindConcept, KindEpisodic, utteranceChannel, thoughtChannel); err != nil {
+		return int(total), err
+	}
+	// Refresh episodic moments that anchor a live proposition (a relation or
+	// scale dimension grounding a moment that still carries agent/patient roles).
+	// Retracted propositions have their role edges dropped and are left to fade.
+	res, err = s.db.Exec(`UPDATE fragments
+		SET weight = ?
+		WHERE kind = ?
+		  AND weight < ?
+		  AND submass = 0
+		  AND id IN (SELECT from_id FROM links WHERE rel IN (?, ?))
+		  AND id IN (
+			SELECT l.to_id
+			FROM links l
+			JOIN fragments c ON c.id = l.from_id
+			WHERE l.rel = ? AND c.kind = ? AND c.category = 'relation'
+			UNION
+			SELECT l1.to_id
+			FROM links l1
+			JOIN links l2 ON l2.to_id = l1.from_id AND l2.rel = ?
+			WHERE l1.rel = ?
+		  )`,
+		protoFloor, KindEpisodic, protoFloor, RelAgent, RelPatient, RelGrounds, KindConcept, RelScale, RelGrounds)
+	if err != nil {
+		return int(total), err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	return int(total), nil
+}
+
 // Propose records one instance of a relation: the relation grounds in the
 // moment that instantiates it, and the moment points at what filled each role,
 // the agent at what acted and the patient at what it acted on. So "a dog

@@ -306,6 +306,23 @@ const (
 // concepts are semantic memory: they die by disconnection instead, once
 // every edge that justified them has faded away.
 func (s *Store) Sleep(decay, floor float64) (int, error) {
+	return s.sleep(decay, floor, false)
+}
+
+// SleepConsolidated runs one consolidation night for a living daemon: it first
+// replays settled semantic anchors (entrenched concept prototypes and active
+// proposition moments), then applies nightly decay while sparing settled
+// semantic relation and told-is-a links so early domains do not hollow out as
+// daily experience moves on. Transient episodic fragments, sub-conscious
+// ambient traces, and retracted propositions still decay and prune as before.
+func (s *Store) SleepConsolidated(decay, floor, groundsWeight, protoFloor float64) (int, error) {
+	if _, err := s.ReplaySemanticCore(groundsWeight, protoFloor); err != nil {
+		return 0, err
+	}
+	return s.sleep(decay, floor, true)
+}
+
+func (s *Store) sleep(decay, floor float64, spareSemantic bool) (int, error) {
 	if _, err := s.db.Exec(
 		`UPDATE fragments SET weight = weight * (1.0 - ? / (1.0 + surprise))
 		 WHERE kind = ?`, decay, KindEpisodic); err != nil {
@@ -351,13 +368,32 @@ func (s *Store) Sleep(decay, floor float64) (int, error) {
 	if s.SpareOstension {
 		spared = append(spared, RelOstends)
 	}
+	if spareSemantic {
+		spared = append(spared, RelAgent, RelPatient, RelToldIsA)
+	}
 	holes := "rel <> ?" + strings.Repeat(" AND rel <> ?", len(spared)-1)
 	args := append(append([]any{linkNightlyKeep}, spared...), KindCodeNode, KindCodeNode)
+	extra := ""
+	if spareSemantic {
+		// During consolidated sleep, also spare explicit denials and the grounds
+		// edges of live propositions and scale comparisons so taught facts keep
+		// their earned confidence across domains without inflating low-trust weights.
+		extra = `
+		AND rel NOT LIKE 'deny:%'
+		AND NOT (rel = ?
+			AND from_id IN (
+				SELECT id FROM fragments WHERE kind = ? AND category = 'relation'
+				UNION
+				SELECT to_id FROM links WHERE rel = ?
+			)
+			AND to_id IN (SELECT from_id FROM links WHERE rel IN (?, ?)))`
+		args = append(args, RelGrounds, KindConcept, RelScale, RelAgent, RelPatient)
+	}
 	if _, err := s.db.Exec(`UPDATE links SET weight = weight * ?
 		WHERE `+holes+`
 		AND to_id NOT IN (SELECT id FROM fragments WHERE category IN ('construction', 'declgrammar', 'class', 'answer', 'source', 'number', 'participant'))
 		AND to_id   NOT IN (SELECT id FROM fragments WHERE kind = ?)
-		AND from_id NOT IN (SELECT id FROM fragments WHERE kind = ?)`,
+		AND from_id NOT IN (SELECT id FROM fragments WHERE kind = ?)`+extra,
 		args...); err != nil {
 		return int(pruned), err
 	}
