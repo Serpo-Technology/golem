@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"golem/internal/attention"
 	"golem/internal/events"
 	"golem/internal/grammar"
 	"golem/internal/memory"
@@ -1289,6 +1290,16 @@ func (d *Daemon) planRepairFact(frame grammar.Frame, raw string, momentID uint64
 	// A correction states its direction explicitly, so role-fit is given no say
 	// (as with a polar question): "no, the dog chased the rabbit" means the dog
 	// chased the rabbit, not the order role-fit would prefer on a trained graph.
+	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
+	// to the active conversation topic before running SVO comprehension.
+	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
+		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
+			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
+			if refName != "" {
+				clause = refName + " " + strings.Join(cToks[1:], " ")
+			}
+		}
+	}
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {
 		return "", false
@@ -1448,7 +1459,7 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	// an animal". The copula and the arguments are read from comprehension, so any
 	// phrasing that parses to them is answered alike. One grounded argument is a
 	// definition ("what is a cat"), left to its own path.
-	if frame.Force != grammar.ForceQuestion || frame.Action.Phrase != "be" {
+	if frame.Force != grammar.ForceQuestion || frame.Action.Phrase != "be" || frame.Wh != "" {
 		return "", false
 	}
 	// A copula question carrying a locative preposition asks a place ("is the leaf
@@ -1464,19 +1475,84 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	// swapping when only the subject is a category turns "is a furniture an object" into
 	// "an object is not a furniture" and turns "is an animal a dog" into "yes, a dog is
 	// an animal".
-	member, cat := frame.Patient.Concept, frame.Agent.Concept
+	memberTerm, catTerm := frame.Patient, frame.Agent
 	lang := frame.Lang
 	if lang == "" {
 		lang = "en"
 	}
 	if lang != "tr" && lang != "la" {
 		if toks, _ := grammar.Tokenize(raw); len(toks) > 0 && d.gram.WordClass(lang, toks[0]) != "cop" {
-			member, cat = frame.Agent.Concept, frame.Patient.Concept
+			memberTerm, catTerm = frame.Agent, frame.Patient
 		}
 	}
+	// Bare-plural copular questions ("are whales mammals?") have no determiner
+	// between subject and predicate, so the parser merges them into one 2-word
+	// span; split that span into (subject, predicate) before resolving.
+	if memberTerm.Concept == nil && catTerm.Empty() {
+		if parts := strings.Fields(memberTerm.Phrase); len(parts) == 2 {
+			memberTerm = grammar.Term{Phrase: parts[0], Concept: d.resolveConceptLang(parts[0], lang)}
+			catTerm = grammar.Term{Phrase: parts[1], Concept: d.resolveConceptLang(parts[1], lang)}
+		}
+	} else if catTerm.Concept == nil && memberTerm.Empty() {
+		if parts := strings.Fields(catTerm.Phrase); len(parts) == 2 {
+			memberTerm = grammar.Term{Phrase: parts[0], Concept: d.resolveConceptLang(parts[0], lang)}
+			catTerm = grammar.Term{Phrase: parts[1], Concept: d.resolveConceptLang(parts[1], lang)}
+		}
+	}
+	member, cat := memberTerm.Concept, catTerm.Concept
+	if frame.Pro || frame.Alt {
+		// In "is it a mammal?", the parser drops the pronoun into frame.Pro and
+		// shifts the lone noun span ("mammal") into memberTerm while leaving
+		// catTerm empty: promote that noun to cat and bind member from focus.
+		if member != nil && cat == nil && catTerm.Empty() {
+			cat, catTerm = member, memberTerm
+			member = d.resolveProRef(lang, "", frame.Alt, frame.ProType)
+		} else if member == nil {
+			member = d.resolveProRef(lang, memberTerm.Phrase, frame.Alt, frame.ProType)
+		}
+	} else if member == nil && d.gram.WordClass(lang, memberTerm.Phrase) == "pro" {
+		member = d.resolveProRef(lang, memberTerm.Phrase, frame.Alt, frame.ProType)
+	}
 	if member == nil || cat == nil {
+		// A polar copular question ("is a miner a colour?", "is alps a landform?",
+		// "is a hour a time?") whose subject or predicate category is unknown must
+		// admit ignorance on the missing word rather than falling through to define
+		// the known half.
+		if frame.Wh == "" && !frame.Pro && !frame.Alt && !frame.Comparative && !frame.Magnitude {
+			// Leave verbal polar questions (such as Turkish "kediyi kovaladım mı")
+			// to planPolar rather than mistaking the inflected verb for an unknown category.
+			if _, _, isPolar := d.polarClause(frame.Lang, raw); isPolar {
+				return "", false
+			}
+			missing := ""
+			if member == nil {
+				missing = strings.TrimSpace(memberTerm.Phrase)
+			}
+			if missing == "" && cat == nil {
+				missing = strings.TrimSpace(catTerm.Phrase)
+			}
+			if missing == "" && cat == nil {
+				if toks, _ := grammar.Tokenize(raw); len(toks) > 0 {
+					last := toks[len(toks)-1]
+					if d.gram.WordClass(lang, last) == "time" {
+						missing = last
+					}
+				}
+			}
+			if missing != "" {
+				return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{
+					Force:   grammar.ForceStatement,
+					Action:  grammar.Term{Phrase: "know"},
+					Negate:  true,
+					Patient: grammar.Term{Phrase: missing},
+				}, d.chem.Snapshot())), true
+			}
+		}
 		return "", false
 	}
+	// Keep the subject ("wolf") as the conversation focus across follow-up
+	// pronoun turns ("is it a mammal?" -> "does it hunt deer?" -> "is it bigger than a fox?").
+	d.noteFocus(member)
 	// Grounded membership answers firmly; a membership only TOLD answers a hedged yes,
 	// since it rests on the telling, not on what GOLEM has seen the thing to be. A
 	// participant's told identity needs no grown category: "are you a daemon" reads
@@ -1544,7 +1620,209 @@ func (d *Daemon) toldIsA(memberID, catID uint64) bool {
 // trust a freshly-met peer starts at) cannot inject a category membership at all, and a
 // low-trust source's edge is written weak so it fades unless the standing is earned, the
 // same defeasible treatment every told claim gets.
-func (d *Daemon) planToldIsA(frame grammar.Frame, momentID uint64) (string, bool) {
+// planRelativeClause decomposes a defining relative-clause statement such as
+// "a wolf is a mammal that hunts deer" or "a lynx is an animal that chases
+// rabbits" into two clauses: the head clause ("a lynx is an animal") and the
+// relative clause with the head subject re-attached ("a lynx chases rabbits").
+func (d *Daemon) planRelativeClause(frame grammar.Frame, raw string, momentID uint64) (string, bool) {
+	if frame.Force != grammar.ForceStatement || momentID == 0 || frame.Wh != "" {
+		return "", false
+	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	if lang != "en" {
+		return "", false
+	}
+	toks, _ := grammar.Tokenize(raw)
+	split := -1
+	for i := 3; i < len(toks)-1; i++ {
+		if toks[i] == "that" || toks[i] == "which" || toks[i] == "who" {
+			split = i
+			break
+		}
+	}
+	if split < 0 {
+		return "", false
+	}
+	headTokens := toks[:split]
+	relTokens := toks[split+1:]
+	if len(relTokens) < 1 {
+		return "", false
+	}
+	// Find the copula in the head clause so we can recover the subject NP ("a wolf").
+	copIdx := -1
+	for i, t := range headTokens {
+		if d.gram.WordClass(lang, t) == "cop" {
+			copIdx = i
+			break
+		}
+	}
+	if copIdx <= 0 || copIdx >= len(headTokens)-1 {
+		return "", false
+	}
+	subjSpan := strings.Join(headTokens[:copIdx], " ")
+	headClause := strings.Join(headTokens, " ")
+	relClause := subjSpan + " " + strings.Join(relTokens, " ")
+
+	headFrame := d.gram.ParseHint(headClause, frame.Lang, d.resolveIn(frame.Lang))
+	if headFrame.Lang == "" {
+		headFrame.Lang = frame.Lang
+	}
+	headOK := false
+	if _, ok := d.planToldIsA(headFrame, headClause, momentID); ok {
+		headOK = true
+	} else if d.comprehendStatement(headFrame, headClause, momentID) {
+		headOK = true
+	}
+	// Even if head membership was already grounded (e.g. "a wolf is a mammal"),
+	// still comprehend the relative clause ("a wolf hunts deer").
+	relMoment := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "tell", Content: relClause,
+		Template: attention.Normalize(relClause), Limbic: d.chem.Snapshot(), Time: time.Now()}
+	relOK := false
+	if _, err := d.store.Encode(relMoment); err == nil {
+		relFrame := d.gram.ParseHint(relClause, frame.Lang, d.resolveIn(frame.Lang))
+		if relFrame.Lang == "" {
+			relFrame.Lang = frame.Lang
+		}
+		if d.comprehendStatement(relFrame, relClause, relMoment.ID) {
+			relOK = true
+		}
+	}
+	if !headOK && !relOK {
+		return "", false
+	}
+	return d.ackStatement(frame.Lang), true
+}
+
+// planCompoundAnd splits two complete statements joined by "and" / "ve"
+// ("dogs chase cats and cats chase mice", "the book is on the table and the
+// lamp is on the desk") while leaving coordinated noun phrases ("the cat and
+// the dog chased the mouse") untouched.
+func (d *Daemon) planCompoundAnd(frame grammar.Frame, raw string, momentID uint64) (string, bool) {
+	if frame.Force == grammar.ForceQuestion || momentID == 0 || frame.Wh != "" ||
+		frame.Cond != nil || frame.Unless || frame.Fallback != nil || frame.Cause != nil {
+		return "", false
+	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	coord := d.gram.Coordinator(lang)
+	if coord == "" {
+		coord = "and"
+	}
+	toks, _ := grammar.Tokenize(raw)
+	if len(toks) < 5 || d.gram.WordClass(lang, toks[0]) == "imp" {
+		return "", false
+	}
+	// Only intercept factual statements whose opening subject is a determiner
+	// or a known noun/plural concept, leaving procedural imperatives ("drain
+	// connections and restart nginx") to planCompound.
+	leadClass := d.gram.WordClass(lang, toks[0])
+	if leadClass != "det" && leadClass != "deixis" {
+		if c := d.resolveConceptLang(toks[0], lang); c == nil || c.Category == "relation" || c.Category == "command" {
+			return "", false
+		}
+	}
+	split := -1
+	for i := 2; i < len(toks)-2; i++ {
+		if toks[i] == coord {
+			split = i
+			break
+		}
+	}
+	if split < 0 {
+		return "", false
+	}
+	leftToks, rightToks := toks[:split], toks[split+1:]
+	// Guard: both halves must look like independent clauses (not a coordinated
+	// subject/object NP). Require at least 2 tokens per side and check that each
+	// side either parses as a copular/comparative/locative clause or comprehends
+	// as a proposition on its own.
+	looksLikeClause := func(side []string) bool {
+		if len(side) < 2 {
+			return false
+		}
+		text := strings.Join(side, " ")
+		sf := d.gram.ParseHint(text, frame.Lang, d.resolveIn(frame.Lang))
+		if sf.Comparative || sf.LocPrep != "" || sf.Action.Phrase == "be" {
+			return len(side) >= 3
+		}
+		// Must have at least 3 tokens for a transitive verbal clause ("dogs chase cats")
+		// or 2 tokens where the second is a known verb/relation ("cats run").
+		if len(side) >= 3 {
+			for _, t := range side[1:] {
+				if d.resolveRelationSurface(lang, t) != nil || d.gram.WordClass(lang, t) == "cop" {
+					return true
+				}
+			}
+			// Allow a novel verb sitting between two known nouns/plurals.
+			if d.resolveConceptLang(side[0], lang) != nil && d.resolveConceptLang(side[len(side)-1], lang) != nil {
+				return true
+			}
+		}
+		return false
+	}
+	if !looksLikeClause(leftToks) || !looksLikeClause(rightToks) {
+		return "", false
+	}
+	leftClause := strings.Join(leftToks, " ")
+	rightClause := strings.Join(rightToks, " ")
+	teachOne := func(clause string, mID uint64) bool {
+		cf := d.gram.ParseHint(clause, frame.Lang, d.resolveIn(frame.Lang))
+		if cf.Lang == "" {
+			cf.Lang = frame.Lang
+		}
+		if _, ok := d.planToldIsA(cf, clause, mID); ok {
+			return true
+		}
+		return d.comprehendStatement(cf, clause, mID)
+	}
+	ok1 := teachOne(leftClause, momentID)
+	rightMoment := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "tell", Content: rightClause,
+		Template: attention.Normalize(rightClause), Limbic: d.chem.Snapshot(), Time: time.Now()}
+	ok2 := false
+	if _, err := d.store.Encode(rightMoment); err == nil {
+		ok2 = teachOne(rightClause, rightMoment.ID)
+	}
+	if !ok1 && !ok2 {
+		return "", false
+	}
+	return d.ackStatement(frame.Lang), true
+}
+
+// hasIndefPredicate reports whether a copular statement introduces its predicate
+// noun with an indefinite article ("a courage is a quality", "bir duygu bir
+// fikirdir"), distinguishing taxonomic membership from bare adjectives ("a lemon
+// is yellow") or bare plural namings ("they are fruit").
+func (d *Daemon) hasIndefPredicate(lang, raw string) bool {
+	if lang == "" {
+		lang = "en"
+	}
+	toks, _ := grammar.Tokenize(raw)
+	if len(toks) < 3 {
+		return false
+	}
+	indef := func(w string) bool {
+		if lang == "tr" {
+			return w == "bir"
+		}
+		return w == "a" || w == "an"
+	}
+	for i, t := range toks {
+		if d.gram.WordClass(lang, t) == "cop" && i+2 < len(toks) && indef(toks[i+1]) {
+			return true
+		}
+	}
+	if lang == "tr" && len(toks) >= 3 && indef(toks[len(toks)-2]) {
+		return true
+	}
+	return false
+}
+
+func (d *Daemon) planToldIsA(frame grammar.Frame, raw string, momentID uint64) (string, bool) {
 	if frame.Force != grammar.ForceStatement || frame.Action.Phrase != "be" ||
 		frame.Negate || frame.Comparative || frame.LocPrep != "" {
 		return "", false
@@ -1568,6 +1846,23 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, momentID uint64) (string, bool
 			return "", false
 		}
 	} else {
+		// An articled abstract predicate ("a courage is a quality", "a feeling is
+		// an idea", "a chess is an activity") bootstraps a told-only theoretical
+		// category when no visual category exists for it yet, while leaving bare
+		// adjectives ("a lemon is yellow") and concrete namings untouched.
+		articledAbstract := !frame.Pro && !frame.Alt &&
+			frame.Agent.Phrase != "" && frame.Patient.Phrase != "" &&
+			len(strings.Fields(frame.Patient.Phrase)) == 1 &&
+			d.hasIndefPredicate(frame.Lang, raw)
+		if articledAbstract && (cat == nil || (!d.isCategory(cat) && !d.isTheoreticalCategory(cat.ID) &&
+			cat.Category != "relation" && !d.isParticipant(cat.ID) && !d.hasSensoryGrounding(cat.ID))) {
+			if cat == nil {
+				cat = d.mintNounConcept(frame.Patient.Phrase, frame.Lang)
+			}
+			if cat != nil && cat.Category != "relation" && !d.isParticipant(cat.ID) {
+				d.tagEpistemicKind(cat.ID, EpistemicTheoretical)
+			}
+		}
 		if cat == nil || (!d.isCategory(cat) && !d.isTheoreticalCategory(cat.ID)) {
 			return "", false // the predicate is not a known or theoretical category: a naming or a property, not membership
 		}
@@ -1619,6 +1914,12 @@ func (d *Daemon) planComparative(frame grammar.Frame) (string, bool) {
 		return line, true
 	}
 	subj, std := frame.Agent.Concept, frame.Patient.Concept
+	if subj == nil && (frame.Pro || d.gram.WordClass(frame.Lang, frame.Agent.Phrase) == "pro") {
+		subj = d.resolveProRef(frame.Lang, frame.Agent.Phrase, frame.Alt, frame.ProType)
+	}
+	if std == nil && (frame.Pro || d.gram.WordClass(frame.Lang, frame.Patient.Phrase) == "pro") {
+		std = d.resolveProRef(frame.Lang, frame.Patient.Phrase, frame.Alt, frame.ProType)
+	}
 	if subj == nil || std == nil {
 		return "", false // a side of the comparison grounds in nothing; admit the gap
 	}
@@ -2249,12 +2550,22 @@ func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
 	// the cat. The asker's word order fixes which referent is agent, so role-fit
 	// is given no say here; letting it reorder by learned animacy would answer a
 	// different question than the one asked.
+	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
+	// to the active conversation topic before running SVO comprehension.
+	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
+		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
+			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
+			if refName != "" {
+				clause = refName + " " + strings.Join(cToks[1:], " ")
+			}
+		}
+	}
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {
 		return gap()
 	}
 	agent, patient := m.Roles["agent"], m.Roles["patient"]
-	if agent.Concept == nil || patient.Concept == nil {
+	if agent.Concept == nil {
 		return gap() // a referent grounds in nothing; admit rather than guess
 	}
 	d.noteFocus(agent.Concept) // a question about the cat chasing keeps the cat the topic
@@ -2267,8 +2578,280 @@ func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
 	// English carries the tense on the auxiliary it led with; Turkish on the verb
 	// the particle trailed, read back by Comprehend. Either way the answer matches.
 	past := pastAux || m.Past
+	if patient.Concept == nil {
+		return d.answerIntransitivePolar(frame.Lang, agent.Concept, rel, past), true
+	}
 	belief, conf, supposed, lender := d.assessProposition(agent.Concept, rel.Content, patient.Concept)
 	return d.answerPolar(frame.Lang, agent.Concept, rel, patient.Concept, past, belief, supposed, lender, conf), true
+}
+
+// hasIntransitiveFact reports whether conceptID stands as agent (with no patient)
+// in any live grounding of relID.
+func (d *Daemon) hasIntransitiveFact(conceptID, relID uint64) bool {
+	grounds, err := d.store.LinksFromRel([]uint64{relID}, memory.RelGrounds)
+	if err != nil {
+		return false
+	}
+	for _, g := range grounds {
+		ags, err := d.store.LinksFromRel([]uint64{g.To}, memory.RelAgent)
+		if err != nil || len(ags) == 0 {
+			continue
+		}
+		match := false
+		for _, a := range ags {
+			if a.To == conceptID {
+				match = true
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		if pats, err := d.store.LinksFromRel([]uint64{g.To}, memory.RelPatient); err == nil && len(pats) > 0 {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// answerIntransitivePolar answers an intransitive polar question ("can a bird fly?",
+// "do birds fly?", "did the cat run?", "can a whale fly?") from direct observations
+// first (firm "Yes"), then category inheritance (hedged "Probably"), else "No".
+func (d *Daemon) answerIntransitivePolar(lang string, agent, rel *memory.Fragment, past bool) string {
+	direct := d.hasIntransitiveFact(agent.ID, rel.ID)
+	inherited := false
+	if !direct {
+		for _, catID := range d.categoriesOf(agent.ID) {
+			if d.hasIntransitiveFact(catID, rel.ID) {
+				inherited = true
+				break
+			}
+		}
+		if !inherited && d.cfg.KindLadderEnabled {
+			for catID := range d.kindSupersOf(agent.ID) {
+				if d.hasIntransitiveFact(catID, rel.ID) {
+					inherited = true
+					break
+				}
+			}
+		}
+	}
+	negate := !direct && !inherited
+	clause, ok := d.gram.Speak(lang, grammar.Meaning{
+		Relation: grammar.Term{Phrase: d.relationName(rel.Content, lang)},
+		Lang:     lang,
+		Past:     past,
+		Negate:   negate,
+		Roles: map[string]grammar.Term{
+			"agent": {Phrase: d.conceptName(agent.ID, agent.Content, lang), Definite: true},
+		},
+	})
+	lead := d.gram.Word(lang, "yes")
+	if inherited {
+		lead = d.gram.Word(lang, "probably")
+	} else if negate {
+		lead = d.gram.Word(lang, "no")
+	}
+	if !ok || clause == "" {
+		return upperFirst(lead) + "."
+	}
+	return upperFirst(lead) + ", " + lowerFirst(clause)
+}
+
+// isMemberOf reports whether conceptID belongs to catID via grounded is-a,
+// derived kind-ladder, or coherent told-is-a.
+func (d *Daemon) isMemberOf(conceptID, catID uint64) bool {
+	if conceptID == catID || d.standingIsA(conceptID, catID) || d.toldIsA(conceptID, catID) {
+		return true
+	}
+	if d.cfg.KindLadderEnabled && d.kindSupersOf(conceptID)[catID] {
+		return true
+	}
+	return false
+}
+
+// allCategoryMembers collects concrete (non-abstraction) members of catID across
+// direct groundings, sub-categories (RelGrounds / RelKindOf), and RelToldIsA.
+func (d *Daemon) allCategoryMembers(catID uint64) []uint64 {
+	seen := map[uint64]bool{catID: true}
+	stack := []uint64{catID}
+	var out []uint64
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		add := func(id uint64) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			frags, err := d.store.FragmentsByIDs([]uint64{id})
+			if err != nil || len(frags) != 1 || frags[0].Kind != memory.KindConcept {
+				return
+			}
+			if d.isCategory(frags[0]) || d.isTheoreticalCategory(id) {
+				stack = append(stack, id)
+				return
+			}
+			out = append(out, id)
+		}
+		for _, id := range d.categoryMembers(cur) {
+			add(id)
+		}
+		if edges, err := d.store.LinksToRel([]uint64{cur}, memory.RelKindOf); err == nil {
+			for _, e := range edges {
+				add(e.From)
+			}
+		}
+		if edges, err := d.store.LinksToRel([]uint64{cur}, memory.RelToldIsA); err == nil {
+			for _, e := range edges {
+				add(e.From)
+			}
+		}
+	}
+	return out
+}
+
+// planFilteredClassQuestion answers class-filtered questions such as
+// "which animals live in the forest?", "which fruits are on the tree?", and
+// "what animals are bigger than a dog?" by composing category membership with
+// the locative, role, or comparative query on the rest of the clause.
+func (d *Daemon) planFilteredClassQuestion(frame grammar.Frame, raw string) (string, bool) {
+	if frame.Force != grammar.ForceQuestion {
+		return "", false
+	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	toks, _ := grammar.Tokenize(raw)
+	if len(toks) < 4 {
+		return "", false
+	}
+	if d.gram.WordClass(lang, toks[0]) != "wh" {
+		return "", false
+	}
+	wh := frame.Wh
+	if wh == "" {
+		wh = toks[0]
+	}
+	if wh != "which" && wh != "what" {
+		return "", false
+	}
+	cat := d.resolveConceptLang(toks[1], lang)
+	if cat == nil || (!d.isCategory(cat) && !d.isTheoreticalCategory(cat.ID)) {
+		return "", false
+	}
+	rest := toks[2:]
+	chem := d.chem.Snapshot()
+
+	// Branch A: comparative filter ("what animals are bigger than a dog?").
+	thanIdx := -1
+	for i, t := range rest {
+		if d.gram.WordClass(lang, t) == "than" {
+			thanIdx = i
+			break
+		}
+	}
+	if thanIdx > 0 && thanIdx < len(rest)-1 {
+		relStart := thanIdx - 1
+		if relStart > 0 && (rest[relStart-1] == "more" || rest[relStart-1] == "less") {
+			relStart--
+		}
+		relPhrase := strings.Join(rest[relStart:thanIdx], " ")
+		stdPhrase := strings.Join(rest[thanIdx+1:], " ")
+		pole, scaleID, sign, ok := d.comparativeToPole(relPhrase, lang)
+		std := d.resolveConceptLang(stdPhrase, lang)
+		if ok && std != nil {
+			if sf, err := d.store.FragmentsByIDs([]uint64{scaleID}); err == nil && len(sf) == 1 {
+				scale := sf[0]
+				var matches []string
+				seen := map[string]bool{}
+				for _, mid := range d.allCategoryMembers(cat.ID) {
+					if mid == std.ID {
+						continue
+					}
+					hit := false
+					if sign == "gt" {
+						hit = d.comparesTransitively(scale, mid, std.ID)
+					} else {
+						hit = d.comparesTransitively(scale, std.ID, mid)
+					}
+					if !hit {
+						continue
+					}
+					if mf, err := d.store.FragmentsByIDs([]uint64{mid}); err == nil && len(mf) == 1 {
+						n := d.conceptName(mf[0].ID, mf[0].Content, lang)
+						if n != "" && !seen[n] {
+							seen[n] = true
+							matches = append(matches, n)
+						}
+					}
+				}
+				if len(matches) == 0 {
+					return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{
+						Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
+						Negate: true, Patient: grammar.Term{Phrase: d.gram.WhSurface(frame.Lang, frame.Wh)},
+					}, chem)), true
+				}
+				sort.Strings(matches)
+				if len(matches) > 5 {
+					matches = matches[:5]
+				}
+				defMatches := make([]string, len(matches))
+				for i, n := range matches {
+					defMatches[i] = d.gram.DefiniteNP(lang, "agent", n)
+				}
+				cop, _ := d.gram.CopulaPerson(lang, "3sg", false)
+				if len(defMatches) > 1 {
+					cop, _ = d.gram.CopulaPerson(lang, "1pl", false)
+				}
+				if cop == "" {
+					if len(defMatches) > 1 {
+						cop = "are"
+					} else {
+						cop = "is"
+					}
+				}
+				cmpWord := d.realizeComparative(pole, lang, relPhrase)
+				if cmpWord == "" {
+					cmpWord = relPhrase
+				}
+				thanW := d.gram.Word(lang, "than")
+				if thanW == "" {
+					thanW = "than"
+				}
+				stdName := d.gram.DefiniteNP(lang, "patient", d.conceptName(std.ID, std.Content, lang))
+				return upperFirst(grammar.JoinAnd(defMatches)) + " " + cop + " " + cmpWord + " " + thanW + " " + stdName + ".", true
+			}
+		}
+	}
+
+	// Branch B: locative or verbal role filter ("which animals live in the forest?",
+	// "which birds have wings?", "which animals chase the rabbit?").
+	rewritten := "what " + strings.Join(rest, " ")
+	rel, known, _, knownRole, verb := d.analyzeRoleQuestion(lang, rewritten)
+	if rel == nil || known == nil || knownRole != "patient" {
+		return "", false
+	}
+	facts := d.gatherFacts(known, "patient", rel.Content)
+	var kept []focusFact
+	for _, f := range facts {
+		if d.isMemberOf(f.coID, cat.ID) {
+			kept = append(kept, f)
+		}
+	}
+	if len(kept) == 0 {
+		return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{
+			Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
+			Negate: true, Patient: grammar.Term{Phrase: d.gram.WhSurface(frame.Lang, frame.Wh)},
+		}, chem)), true
+	}
+	past := frame.Past || d.gram.VerbPast(lang, verb)
+	if line, ok := d.renderFacts(frame.Lang, d.conceptName(known.ID, known.Content, frame.Lang), kept, past, false); ok {
+		return line, true
+	}
+	return "", false
 }
 
 // planSuppose entertains a supposition without asserting it: "suppose the wolf
@@ -2287,6 +2870,16 @@ func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
 	cannot := func() (string, bool) {
 		return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 			Action: grammar.Term{Phrase: "know"}, Negate: true, Patient: grammar.Term{Phrase: "that"}}, d.chem.Snapshot()), true
+	}
+	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
+	// to the active conversation topic before running SVO comprehension.
+	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
+		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
+			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
+			if refName != "" {
+				clause = refName + " " + strings.Join(cToks[1:], " ")
+			}
+		}
 	}
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {

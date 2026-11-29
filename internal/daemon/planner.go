@@ -104,6 +104,35 @@ func (d *Daemon) resolveConceptLang(phrase, lang string) *memory.Fragment {
 	if f := d.foldResolve(phrase, lang); f != nil {
 		return f
 	}
+	// Singularize bare plural nouns through memory-resident plural morphology
+	// ("wolves" -> "wolf", "whales" -> "whale", "mammals" -> "mammal", "mice" -> "mouse")
+	// so plural questions and statements resolve to their grounded concept.
+	if len(tokens) == 1 && !d.gram.IsFunctionWord(lang, tokens[0]) {
+		checkLang := lang
+		if checkLang == "" {
+			checkLang = "en"
+		}
+		for _, base := range d.gram.AnalyzeFeature(checkLang, "plural", tokens[0]) {
+			if base == "" || base == tokens[0] {
+				continue
+			}
+			if words, err := d.store.WordNodesByForms([]string{base}); err == nil && len(words) > 0 {
+				if lang != "" && len(words) > 1 {
+					words = preferTongue(words, lang)
+				}
+				if f := d.voteNamed(words, []string{base}, lang); f != nil {
+					return f
+				}
+			}
+			if concepts, err := d.store.ConceptsByGloss(base, 3); err == nil {
+				for _, c := range concepts {
+					if !d.scaffoldingConcept(c.ID) {
+						return c
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -548,6 +577,30 @@ func (d *Daemon) warmConceptWhere(skip int, keep func(*memory.Fragment) bool) *m
 // way a bare "it" and "the other one" resolved before. The workspace carrying
 // this referent across turns is what holds the thread, and resolving is itself
 // a touch, so the topic stays current for the turn after.
+// resolveProRef resolves an anaphoric pronoun ("it", "they", "he", "she") to
+// the current conversation topic (d.topic / d.topicTrail) first, falling back
+// to the warmest concept in working memory.
+func (d *Daemon) resolveProRef(lang, phrase string, alt bool, animacy string) *memory.Fragment {
+	if phrase != "" && d.gram.WordClass(lang, strings.ToLower(strings.TrimSpace(phrase))) != "pro" {
+		return nil
+	}
+	if !alt && d.topic != 0 {
+		if frags, err := d.store.FragmentsByIDs([]uint64{d.topic}); err == nil && len(frags) == 1 &&
+			frags[0].Kind == memory.KindConcept && !d.scaffoldingConcept(frags[0].ID) {
+			d.ws.excite(frags[0].ID, exciteSpeech)
+			return frags[0]
+		}
+	}
+	if alt && len(d.topicTrail) > 0 {
+		if frags, err := d.store.FragmentsByIDs([]uint64{d.topicTrail[0]}); err == nil && len(frags) == 1 &&
+			frags[0].Kind == memory.KindConcept && !d.scaffoldingConcept(frags[0].ID) {
+			d.ws.excite(frags[0].ID, exciteSpeech)
+			return frags[0]
+		}
+	}
+	return d.warmTopic(alt, animacy).Concept
+}
+
 func (d *Daemon) warmTopic(alt bool, animacy string) grammar.Term {
 	skip := 0
 	if alt {
@@ -1004,10 +1057,20 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// Relative-clause statements ("a wolf is a mammal that hunts deer") and
+	// compound coordinated clauses ("dogs chase cats and cats chase mice") split
+	// into their component propositions before single-clause handlers run.
+	if ans, ok := d.planRelativeClause(frame, raw, momentID); ok {
+		return ans, nil
+	}
+	if ans, ok := d.planCompoundAnd(frame, raw, momentID); ok {
+		return ans, nil
+	}
+
 	// "A zebra is an animal": a told membership, recorded defeasibly so is-a reads a
 	// hedged yes, before the statement path could write it as a plain "be" proposition.
 	// The told fact never joins the grounded categories, so it cannot pull a thing in.
-	if ans, ok := d.planToldIsA(frame, momentID); ok {
+	if ans, ok := d.planToldIsA(frame, raw, momentID); ok {
 		return ans, nil
 	}
 
@@ -1145,6 +1208,13 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// "How much bigger is the cat than the mouse": the degree of a comparison, read
 	// before the plain comparison since a magnitude clause is also comparative.
 	if ans, ok := d.planMagnitude(frame); ok {
+		return ans, nil
+	}
+
+	// Class-filtered questions ("which animals live in the forest?", "what animals
+	// are bigger than a dog?") run before planComparative because comparativeParts
+	// also recognizes "what animals are bigger than a dog" as Comparative.
+	if ans, ok := d.planFilteredClassQuestion(frame, raw); ok {
 		return ans, nil
 	}
 
@@ -1326,6 +1396,11 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 	// frame parser does not read, so it is answered from the raw clause through its own
 	// path, the way the Latin polar question is.
 	if line, ok := d.planLatinWh(frame, raw); ok {
+		return line
+	}
+	// Class-filtered questions ("which animals live in the forest?", "what animals
+	// are bigger than a dog?") compose category membership with relational/scale queries.
+	if line, ok := d.planFilteredClassQuestion(frame, raw); ok {
 		return line
 	}
 	// "What is on the tree" asks which figures hold a place at the ground: the

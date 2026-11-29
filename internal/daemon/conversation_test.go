@@ -914,3 +914,178 @@ func TestConversationalWiringFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestNaturalConversationAndAbstractCategories(t *testing.T) {
+	// 1. Polar is-a with an unknown category admits ignorance instead of defining the subject.
+	t.Run("unknown_predicate_polar_isa_admits_ignorance", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "miner")
+		got := say(t, d, "is a miner a landform").Say
+		if !strings.HasPrefix(strings.ToLower(got), "i do not know landform") {
+			t.Fatalf("expected honest unknown on landform, got %q", got)
+		}
+	})
+
+	// 2. Articled abstract predicates bootstrap theoretical categories with transitive
+	// coherence while leaving bare adjectives ("a lemon is yellow") untouched.
+	t.Run("abstract_told_isa_bootstrapping", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "lemon")
+		say(t, d, "a feeling is an idea")
+		say(t, d, "an anger is a feeling")
+		say(t, d, "a courage is a quality")
+		say(t, d, "a lemon is yellow")
+
+		if got := say(t, d, "is an anger a feeling").Say; !strings.HasPrefix(got, "Probably") {
+			t.Fatalf("expected hedged yes for direct abstract membership, got %q", got)
+		}
+		if got := say(t, d, "is an anger an idea").Say; !strings.HasPrefix(got, "Probably") {
+			t.Fatalf("expected hedged yes for transitive abstract membership, got %q", got)
+		}
+		if got := say(t, d, "is a courage a quality").Say; !strings.HasPrefix(got, "Probably") {
+			t.Fatalf("expected hedged yes for courage/quality, got %q", got)
+		}
+		if got := say(t, d, "what colour is the lemon?").Say; got != "The lemon is yellow." {
+			t.Fatalf("bare colour predicate should still answer colour query, got %q", got)
+		}
+	})
+
+	// 3. Plural subjects, bare-plural polar questions, and modal capability ("can X Y?").
+	t.Run("plurals_and_modal_capability", func(t *testing.T) {
+		d, s := testDaemon(t)
+		wolf := groundNoun(t, d, "wolf")
+		deer := groundNoun(t, d, "deer")
+		whale := groundNoun(t, d, "whale")
+		eagle := groundNoun(t, d, "eagle")
+		mammal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "mammal",
+			Template: "abs:en:mammal", Category: "noun", Time: time.Now()}
+		bird := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "bird",
+			Template: "abs:en:bird", Category: "noun", Time: time.Now()}
+		_, _ = s.Encode(mammal)
+		_, _ = s.Encode(bird)
+		d.nameConceptWord(mammal.ID, "mammal", "en")
+		d.nameConceptWord(bird.ID, "bird", "en")
+		_ = s.SetLinkRel(mammal.ID, whale.ID, memory.RelGrounds, 0.8)
+		_ = s.SetLinkRel(mammal.ID, wolf.ID, memory.RelGrounds, 0.8)
+		_ = s.SetLinkRel(bird.ID, eagle.ID, memory.RelGrounds, 0.8)
+		_ = deer
+
+		say(t, d, "wolves hunt deer")
+		say(t, d, "a bird can fly")
+
+		if got := say(t, d, "are whales mammals?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("plural is-a failed: %q", got)
+		}
+		if got := say(t, d, "do wolves hunt deer?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("plural do-question failed: %q", got)
+		}
+		if got := say(t, d, "can a bird fly?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("direct modal capability failed: %q", got)
+		}
+		if got := say(t, d, "can an eagle fly?").Say; !strings.HasPrefix(got, "Probably") {
+			t.Fatalf("inherited modal capability should hedge: %q", got)
+		}
+		if got := say(t, d, "can a whale fly?").Say; !strings.HasPrefix(got, "No") {
+			t.Fatalf("absent modal capability should deny: %q", got)
+		}
+	})
+
+	// 4. Filtered class queries ("which animals live in the forest?", "what animals are bigger than a dog?").
+	t.Run("filtered_class_queries", func(t *testing.T) {
+		d, s := testDaemon(t)
+		bear := groundNoun(t, d, "bear")
+		horse := groundNoun(t, d, "horse")
+		dog := groundNoun(t, d, "dog")
+		mouse := groundNoun(t, d, "mouse")
+		tree := groundNoun(t, d, "tree")
+		forest := groundNoun(t, d, "forest")
+		animal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "animal",
+			Template: "abs:en:animal", Category: "noun", Time: time.Now()}
+		_, _ = s.Encode(animal)
+		d.nameConceptWord(animal.ID, "animal", "en")
+		for _, id := range []uint64{bear.ID, horse.ID, dog.ID, mouse.ID} {
+			_ = s.SetLinkRel(animal.ID, id, memory.RelGrounds, 0.8)
+		}
+		d.handle(wire.Request{Cmd: "scale", Content: "size", Query: "big", Command: "small", Lang: "en"}, nil)
+		d.handle(wire.Request{Cmd: "cmpform", Content: "big", Query: "bigger", Lang: "en"}, nil)
+		d.handle(wire.Request{Cmd: "cmpform", Content: "small", Query: "smaller", Lang: "en"}, nil)
+		_ = tree
+		_ = forest
+
+		say(t, d, "a bear is in a forest")
+		say(t, d, "a tree is in a forest")
+		say(t, d, "a horse is bigger than a dog")
+		say(t, d, "a dog is bigger than a mouse")
+
+		if got := say(t, d, "which animals live in the forest?").Say; !strings.Contains(strings.ToLower(got), "bear") || strings.Contains(strings.ToLower(got), "tree") {
+			t.Fatalf("filtered locative class query should include bear and exclude tree, got %q", got)
+		}
+		if got := say(t, d, "what animals are bigger than a dog?").Say; !strings.Contains(strings.ToLower(got), "horse") || strings.Contains(strings.ToLower(got), "mouse") {
+			t.Fatalf("filtered comparative class query should include horse and exclude mouse, got %q", got)
+		}
+	})
+
+	// 5. Relative clauses, compound-and statements, and multi-turn pronoun continuity.
+	t.Run("relative_compound_and_pronoun_chain", func(t *testing.T) {
+		d, s := testDaemon(t)
+		wolf := groundNoun(t, d, "wolf")
+		fox := groundNoun(t, d, "fox")
+		deer := groundNoun(t, d, "deer")
+		cat := groundNoun(t, d, "cat")
+		dog := groundNoun(t, d, "dog")
+		mouse := groundNoun(t, d, "mouse")
+		rabbit := groundNoun(t, d, "rabbit")
+		forest := groundNoun(t, d, "forest")
+		mammal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "mammal",
+			Template: "abs:en:mammal", Category: "noun", Time: time.Now()}
+		_, _ = s.Encode(mammal)
+		d.nameConceptWord(mammal.ID, "mammal", "en")
+		_ = s.SetLinkRel(mammal.ID, wolf.ID, memory.RelGrounds, 0.8)
+		d.handle(wire.Request{Cmd: "scale", Content: "size", Query: "big", Command: "small", Lang: "en"}, nil)
+		d.handle(wire.Request{Cmd: "cmpform", Content: "big", Query: "bigger", Lang: "en"}, nil)
+		d.handle(wire.Request{Cmd: "cmpform", Content: "small", Query: "smaller", Lang: "en"}, nil)
+		_ = fox
+		_ = deer
+		_ = cat
+		_ = dog
+		_ = mouse
+		_ = rabbit
+		_ = forest
+
+		// Relative clause teaches both membership and action.
+		say(t, d, "a lynx is a mammal that chases rabbits")
+		if got := say(t, d, "is a lynx a mammal?").Say; !strings.HasPrefix(got, "Probably") {
+			t.Fatalf("relative clause membership failed: %q", got)
+		}
+		if got := say(t, d, "what does a lynx chase?").Say; !strings.Contains(strings.ToLower(got), "rabbit") {
+			t.Fatalf("relative clause action failed: %q", got)
+		}
+
+		// Compound "and" teaches both independent clauses.
+		say(t, d, "dogs chase cats and cats chase mice")
+		if got := say(t, d, "do dogs chase cats?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("compound-and first clause failed: %q", got)
+		}
+		if got := say(t, d, "do cats chase mice?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("compound-and second clause failed: %q", got)
+		}
+
+		// Multi-turn pronoun continuity anchored on wolf.
+		say(t, d, "a wolf hunts a deer")
+		say(t, d, "a wolf is bigger than a fox")
+		say(t, d, "a wolf is in a forest")
+		say(t, d, "what is a wolf?")
+		if got := say(t, d, "is it a mammal?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("pronoun is-a failed: %q", got)
+		}
+		if got := say(t, d, "does it hunt deer?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("pronoun polar failed: %q", got)
+		}
+		if got := say(t, d, "is it bigger than a fox?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("pronoun comparative failed: %q", got)
+		}
+		if got := say(t, d, "where is it?").Say; !strings.Contains(strings.ToLower(got), "forest") {
+			t.Fatalf("pronoun where failed: %q", got)
+		}
+	})
+}

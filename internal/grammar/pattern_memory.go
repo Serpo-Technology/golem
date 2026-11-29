@@ -239,7 +239,8 @@ func (p *Params) PolarStrip(lang, raw string) (clause string, pastAux, ok bool) 
 			case "pres":
 				return strings.Join(tokens[1:], " "), false, true
 			case "pres_pro":
-				if p.category(lang, strings.ToLower(cleanToken(tokens[1]))) == catDeixis {
+				second := strings.ToLower(cleanToken(tokens[1]))
+				if p.category(lang, second) == catDeixis || hasQ || (len(tokens) >= 4 && p.category(lang, second) != catDet) {
 					return strings.Join(tokens[1:], " "), false, true
 				}
 				return "", false, false

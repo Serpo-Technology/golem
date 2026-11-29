@@ -918,6 +918,16 @@ func (p *Params) argSpans(lang, utterance string, resolve func(string) *memory.F
 				}
 				break
 			}
+			// Novel verb between an articled known subject and a bare known object
+			// ("a lynx chases rabbits", "the wolf hunts deer"): when the middle token
+			// is not itself a known noun, split as [subj, verb, obj].
+			if anchors[0] == 0 && len(tokens) == 4 && p.category(lang, tokens[2]) == "" {
+				sC, vC, oC := resolve(tokens[1]), resolve(tokens[2]), resolve(tokens[3])
+				if sC != nil && sC.Category != "relation" && oC != nil && oC.Category != "relation" &&
+					(vC == nil || vC.Category == "relation") {
+					return []string{tokens[1], tokens[2], tokens[3]}, true
+				}
+			}
 		}
 		verb := tokens[len(tokens)-1]
 		np1 := p.contentSpanLang(lang, tokens[:len(tokens)-1])

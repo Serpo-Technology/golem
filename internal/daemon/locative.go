@@ -671,6 +671,9 @@ func (d *Daemon) planWhere(frame grammar.Frame, chem limbic.State) (string, bool
 	if fc == nil && figure.Phrase != "" {
 		fc = d.resolveConcept(figure.Phrase)
 	}
+	if fc == nil && (frame.Pro || frame.Alt) {
+		fc = d.resolveProRef(frame.Lang, "", frame.Alt, frame.ProType)
+	}
 	if fc == nil {
 		return "", false
 	}

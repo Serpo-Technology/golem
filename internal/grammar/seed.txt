@@ -20,6 +20,7 @@ fw:en:are	are	en	cop
 fw:en:as	as	en	fn
 fw:en:at	at	en	fn
 fw:en:before	before	en	rel
+fw:en:can	can	en	fn
 fw:en:cannot	cannot	en	neg
 fw:en:consolidate	consolidate	en	imp
 fw:en:describe	describe	en	speech
@@ -700,6 +701,7 @@ cop:la:3sg.neg	non est	la
 qaux:en:did	past	en
 qaux:en:does	pres	en
 qaux:en:do	pres_pro	en
+qaux:en:can	pres	en
 qpart:tr:mı	mı	tr
 qpart:tr:mi	mi	tr
 qpart:tr:mu	mu	tr

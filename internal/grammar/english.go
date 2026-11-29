@@ -200,6 +200,9 @@ func (p *Params) parse(lang string, tokens []string, question bool, resolve func
 		if ask {
 			f.Force = ForceQuestion
 		}
+		if p.category(lang, subject) == catPro || p.category(lang, standard) == catPro {
+			f.Pro = true
+		}
 		f.Action = Term{Phrase: rel}
 		f.Agent = resolveTerm(subject, resolve)
 		f.Patient = resolveTerm(standard, resolve)
@@ -668,9 +671,35 @@ func (p *Params) comparativeParts(lang string, tokens []string) (rel, subject, s
 	if cop == 0 {
 		// The copula led the clause: subject-auxiliary inversion makes it a question,
 		// the subject sitting between the copula and the comparative.
-		subject, ask = p.contentSpanLang(lang, tokens[cop+1:relStart]), true
+		span := tokens[cop+1 : relStart]
+		subject, ask = p.contentSpanLang(lang, span), true
+		if subject == "" {
+			for _, tok := range span {
+				if p.category(lang, tok) == catPro {
+					subject = tok
+					break
+				}
+			}
+		}
 	} else {
-		subject = p.contentSpanLang(lang, tokens[:cop])
+		span := tokens[:cop]
+		subject = p.contentSpanLang(lang, span)
+		if subject == "" {
+			for _, tok := range span {
+				if p.category(lang, tok) == catPro {
+					subject = tok
+					break
+				}
+			}
+		}
+	}
+	if standard == "" {
+		for _, tok := range tokens[than+1:] {
+			if p.category(lang, tok) == catPro {
+				standard = tok
+				break
+			}
+		}
 	}
 	if rel == "" || subject == "" || standard == "" {
 		return "", "", "", false, false
