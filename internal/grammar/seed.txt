@@ -217,10 +217,13 @@ fw:en:bye	bye	en	speech
 fw:tr:merhaba	merhaba	tr	speech
 fw:tr:selam	selam	tr	speech
 fw:tr:hoşçakal	hoşçakal	tr	speech
+fw:tr:nasılsın	nasılsın	tr	speech
+fw:tr:nasılsınız	nasılsınız	tr	speech
 fw:la:salve	salve	la	speech
 fw:la:salvete	salvete	la	speech
 fw:la:vale	vale	la	speech
 fw:la:valete	valete	la	speech
+fw:la:quomodo	quomodo	la	wh
 fw:la:scio	scio	la	fn
 fw:tr:defa	defa	tr	fn
 fw:tr:değil	değil	tr	neg
@@ -666,3 +669,21 @@ surface:la:than	quam	la
 surface:la:firstperson	ego	la
 surface:la:addressee	tu	la
 surface:la:firstpersonpl	nos	la
+surface:en:state_tired	I am tired; I need to sleep soon	en
+surface:en:state_stressed	I am tense and alert	en
+surface:en:state_curious	I am curious and engaged	en
+surface:en:state_calm	I am calm and rested	en
+surface:en:state_alert	I am awake and steady	en
+surface:en:state_other	I cannot tell how you feel	en
+surface:tr:state_tired	Yorgunum, yakında uyumam gerekiyor	tr
+surface:tr:state_stressed	Gergin ve tetikteyim	tr
+surface:tr:state_curious	Meraklı ve odaklıyım	tr
+surface:tr:state_calm	Sakin ve dinçim	tr
+surface:tr:state_alert	Uyanık ve sakinim	tr
+surface:tr:state_other	Senin nasıl hissettiğini bilemem	tr
+surface:la:state_tired	Fessus sum	la
+surface:la:state_stressed	Sollicitus et vigil sum	la
+surface:la:state_curious	Curiosus et attentus sum	la
+surface:la:state_calm	Tranquillus sum	la
+surface:la:state_alert	Vigil sum	la
+surface:la:state_other	Quomodo sentias nescio	la

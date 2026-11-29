@@ -935,6 +935,13 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// "How are you?", "nasılsın?": report GOLEM's live limbic state from
+	// memory-resident surfaces after epistemic/evidence probes and before the
+	// identity/definition paths run.
+	if ans, ok := d.planSelfState(frame, raw); ok {
+		return ans, nil
+	}
+
 	// "And then" is a move on the warm proposition, not a clause: walk its
 	// successor and speak what came next.
 	if isThenMove(raw) {

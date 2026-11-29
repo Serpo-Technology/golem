@@ -7,6 +7,7 @@ import (
 
 	"golem/internal/events"
 	"golem/internal/grammar"
+	"golem/internal/limbic"
 	"golem/internal/memory"
 )
 
@@ -254,4 +255,66 @@ func (d *Daemon) sayParticipantIsA(lang string, memberID uint64, cat *memory.Fra
 		return subject + " " + catName + " " + negCop + "."
 	}
 	return subject + " " + negCop + " " + catName + "."
+}
+
+// planSelfState answers questions about GOLEM's live internal state ("how are
+// you?", "nasılsın?", "quomodo es?") honestly from its current limbic
+// chemistry (sleep pressure, alarm, curiosity, calm) using memory-resident
+// state surfaces. Asking about the speaker ("how am I?") admits GOLEM cannot
+// observe the speaker's internal state.
+func (d *Daemon) planSelfState(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	aboutSelf := frame.Speech == "wellbeing"
+	aboutUser := false
+	if !aboutSelf && frame.Wh == "how" && frame.Speech == "" && !frame.Comparative && !frame.Magnitude && (frame.Action.Phrase == "be" || frame.Action.Empty()) {
+		// Ensure no open-class content word ("sure", "old", "tall") accompanies
+		// the bare "how are you" / "how am I" clause.
+		if len(d.gram.ContentTokensLang(lang, raw)) > 0 {
+			return "", false
+		}
+		member := frame.Patient.Concept
+		if member == nil || !d.isParticipant(member.ID) {
+			member = frame.Agent.Concept
+		}
+		if member != nil && d.isParticipant(member.ID) {
+			if member.ID == d.userID {
+				aboutUser = true
+			} else {
+				aboutSelf = true
+			}
+		}
+	}
+	if !aboutSelf && !aboutUser {
+		return "", false
+	}
+	key := "state_alert"
+	if aboutUser {
+		key = "state_other"
+	} else {
+		chem := d.preTurnChem
+		if chem == (limbic.State{}) {
+			chem = d.chem.Snapshot()
+		}
+		switch {
+		case chem.Adenosine >= 0.65:
+			key = "state_tired"
+		case chem.Noradrenaline >= 0.75:
+			key = "state_stressed"
+		case chem.Dopamine >= 0.55:
+			key = "state_curious"
+		case chem.Serotonin >= 0.45 && chem.Noradrenaline < 0.60:
+			key = "state_calm"
+		}
+	}
+	phrase := d.gram.Word(lang, key)
+	if phrase == "" && lang != "en" {
+		phrase = d.gram.Word("en", key)
+	}
+	if phrase == "" {
+		return "", false
+	}
+	return upperFirst(phrase) + ".", true
 }

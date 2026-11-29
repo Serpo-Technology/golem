@@ -423,6 +423,7 @@ type Daemon struct {
 	// built from the graph: each deixis word is linked to its participant concept,
 	// so the mapping is a learnable graph relation, not a hardcoded matcher.
 	deicticByForm map[string]uint64
+	preTurnChem   limbic.State
 
 	// lastMode is the determination the loop last carried out (consolidate,
 	// pursue, idle), the inertia a held goal leans on and the transition the
@@ -1206,6 +1207,7 @@ func (d *Daemon) ensureCategoryRefinements() error {
 		// opening and closing of an exchange are moves in the graph, not silence.
 		{"speech:greet", "greet", []string{"hello", "hi", "merhaba", "selam", "salve", "salvete"}},
 		{"speech:farewell", "farewell", []string{"goodbye", "bye", "hoşçakal", "vale", "valete"}},
+		{"speech:wellbeing", "wellbeing", []string{"nasılsın", "nasılsınız"}},
 		{"speech:recall", "recall", []string{"say", "says", "said", "tell", "tells", "told", "söyle", "söyledim", "söyledin", "dedim", "dedin", "dic", "dixi", "dixisti"}},
 		{"speech:describe", "describe", []string{"describe", "describes", "described", "anlat", "narra"}},
 		{"speech:know", "know", []string{"know", "knows", "known", "biliyor", "bilir", "biliyorsun", "bilirsin", "scis", "scisne"}},
@@ -1233,7 +1235,7 @@ func (d *Daemon) ensureCategoryRefinements() error {
 		{"wh:who", "who", []string{"kim", "kimsin", "kimim"}},
 		{"wh:where", "where", []string{"nerede"}},
 		{"wh:why", "why", []string{"neden", "niye"}},
-		{"wh:how", "how", []string{"nasıl"}},
+		{"wh:how", "how", []string{"nasıl", "quomodo"}},
 		{"wh:which", "which", []string{"hangi"}},
 		{"wh:what:be", "what:be", []string{"nedir"}},
 		// Pronoun animacy: the bias a pro-form's binding favors. The bare pro-forms
@@ -2926,6 +2928,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		d.event(events.Event{Ev: "heard", Cue: speaker, Tpl: wire.Clip(req.Content, 240)})
 		// What is warm before the utterance is captured now, to ground the words
 		// in once the planner has read the clause.
+		d.preTurnChem = d.chem.Snapshot()
 		attn := d.attentionAnchors()
 		res := d.process(senses.Observation{Channel: "tell", Content: req.Content, At: time.Now()}, true, true)
 		if res.FragmentID == 0 {

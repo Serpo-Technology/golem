@@ -705,3 +705,50 @@ func TestHedgeWordGradesByConfidence(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfStateReflectsLiveLimbicChemistry(t *testing.T) {
+	d, s := testDaemon(t)
+
+	// Calm baseline: English and untagged Turkish both report calm and rested,
+	// and "nasılsın?" does not mint a bogus English word node.
+	if got := say(t, d, "how are you?").Say; got != "I am calm and rested." {
+		t.Fatalf("expected calm baseline in English, got %q", got)
+	}
+	d.chem.WakeRested()
+	if got := say(t, d, "nasılsın?").Say; got != "Sakin ve dinçim." {
+		t.Fatalf("expected calm baseline in Turkish, got %q", got)
+	}
+	if words, err := s.WordNodesByForms([]string{"nasılsın"}); err == nil {
+		for _, w := range words {
+			if w.Lang == "en" {
+				t.Fatalf("nasılsın should never be minted as an English word node: %+v", w)
+			}
+		}
+	}
+
+	// Asking about the speaker admits GOLEM cannot observe the speaker's state.
+	if got := say(t, d, "how am I?").Say; got != "I cannot tell how you feel." {
+		t.Fatalf("expected honest boundary on speaker state, got %q", got)
+	}
+
+	// Live chemistry changes move the spoken answer directly.
+	d.chem.BuildSleepNeed(0.75)
+	if got := say(t, d, "how are you?").Say; got != "I am tired; I need to sleep soon." {
+		t.Fatalf("high adenosine should report tired in English, got %q", got)
+	}
+	if got := say(t, d, "nasılsın?").Say; got != "Yorgunum, yakında uyumam gerekiyor." {
+		t.Fatalf("high adenosine should report tired in Turkish, got %q", got)
+	}
+
+	d.chem.WakeRested()
+	d.chem.SpikeNoradrenaline(0.80)
+	if got := say(t, d, "how are you?").Say; got != "I am tense and alert." {
+		t.Fatalf("high noradrenaline should report tense, got %q", got)
+	}
+
+	d2, _ := testDaemon(t)
+	d2.chem.SpikeDopamine(0.60)
+	if got := say(t, d2, "how are you?").Say; got != "I am curious and engaged." {
+		t.Fatalf("high dopamine should report curious, got %q", got)
+	}
+}
