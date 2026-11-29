@@ -101,6 +101,216 @@ func (d *Daemon) planColorNaming(frame grammar.Frame, raw string) (string, bool)
 	return fmt.Sprintf("I see, that colour is %s.", colour), true
 }
 
+// colourCellForWord returns the colour sense-cell (percept:col:*) that word
+// names in lang, if any. It inspects RelNames edges directly so words that also
+// appear as unary colour predicates (rel:en:red) still resolve to their cell.
+func (d *Daemon) colourCellForWord(word, lang string) (*memory.Fragment, bool) {
+	if len(d.colourCells) == 0 {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(word))
+	if key == "" {
+		return nil, false
+	}
+	words, err := d.store.WordNodesByForms([]string{key})
+	if err != nil || len(words) == 0 {
+		return nil, false
+	}
+	if lang != "" {
+		words = preferTongue(words, lang)
+	}
+	ids := make([]uint64, 0, len(words))
+	for _, w := range words {
+		ids = append(ids, w.ID)
+	}
+	edges, err := d.store.LinksFromRel(ids, memory.RelNames)
+	if err != nil {
+		return nil, false
+	}
+	for _, e := range edges {
+		if d.colourCells[e.To] {
+			if frags, err := d.store.FragmentsByIDs([]uint64{e.To}); err == nil && len(frags) == 1 {
+				return frags[0], true
+			}
+		}
+	}
+	return nil, false
+}
+
+// conceptColour reads the colour word grounded for a concept in lang: first from
+// unary colour predicate propositions ("a lemon is yellow"), then from the colour
+// words present in the concept's own visual caption ("a yellow sour lemon").
+func (d *Daemon) conceptColour(c *memory.Fragment, lang string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	if lang == "" {
+		lang = "en"
+	}
+	// 1. Check unary colour predicate propositions where c is agent with no patient.
+	if agEdges, err := d.store.LinksToRel([]uint64{c.ID}, memory.RelAgent); err == nil {
+		for _, ae := range agEdges {
+			if pats, err := d.store.LinksFromRel([]uint64{ae.From}, memory.RelPatient); err == nil && len(pats) > 0 {
+				continue
+			}
+			grounds, err := d.store.LinksToRel([]uint64{ae.From}, memory.RelGrounds)
+			if err != nil {
+				continue
+			}
+			for _, g := range grounds {
+				rf, err := d.store.FragmentsByIDs([]uint64{g.From})
+				if err != nil || len(rf) != 1 || rf[0].Category != "relation" {
+					continue
+				}
+				if cell, ok := d.colourCellForWord(rf[0].Content, "en"); ok {
+					if name := d.learnedColorFor(cell.Content, lang); name != "" {
+						return name, true
+					}
+					return rf[0].Content, true
+				}
+			}
+		}
+	}
+	// 2. Check colour words in the concept's visual percept caption.
+	toks, _ := grammar.Tokenize(c.Content)
+	for _, tok := range toks {
+		if cell, ok := d.colourCellForWord(tok, "en"); ok {
+			if name := d.learnedColorFor(cell.Content, lang); name != "" {
+				return name, true
+			}
+			return tok, true
+		}
+	}
+	return "", false
+}
+
+// planColourQuestion answers attribute questions about colour from the graph:
+//   - "what colour is the lemon?" / "limon ne renk?" -> "The lemon is yellow."
+//   - "what is red?" (when "red" names a colour cell and not a grounded noun
+//     percept like the fruit "orange") -> "The cherry, the rose, and the ruby are red."
+func (d *Daemon) planColourQuestion(frame grammar.Frame, raw string) (string, bool) {
+	if frame.Force != grammar.ForceQuestion || frame.Wh != "what" {
+		return "", false
+	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	toks, _ := grammar.Tokenize(raw)
+	hasAnchor := false
+	for _, t := range toks {
+		if colourAnchors[t] {
+			hasAnchor = true
+			break
+		}
+	}
+	// Case 1: "what colour is X?" / "X ne renk?"
+	if hasAnchor {
+		var target *memory.Fragment
+		for _, t := range toks {
+			if colourAnchors[t] || !d.gram.IsContentWord(lang, t) {
+				continue
+			}
+			if c := d.resolveRoleArg(t, lang); c != nil {
+				target = c
+				break
+			}
+		}
+		if target == nil {
+			return "", false
+		}
+		d.noteFocus(target)
+		col, ok := d.conceptColour(target, lang)
+		if !ok {
+			return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
+				Negate: true, Patient: grammar.Term{Phrase: d.gram.WhSurface(frame.Lang, frame.Wh)}}, d.chem.Snapshot()), true
+		}
+		name := d.conceptName(target.ID, target.Content, lang)
+		if lang == "tr" {
+			return upperFirst(name) + " " + col + ".", true
+		}
+		cop, _ := d.gram.CopulaPerson(lang, "3sg", false)
+		if cop == "" {
+			cop = "is"
+		}
+		return upperFirst(d.gram.DefiniteNP(lang, "agent", name)) + " " + cop + " " + col + ".", true
+	}
+
+	// Case 2: "what is red?" (bare colour word that does not also name a noun percept).
+	topic := frame.Patient
+	if topic.Empty() {
+		topic = frame.Agent
+	}
+	word := strings.ToLower(strings.TrimSpace(topic.Phrase))
+	if word == "" || strings.Contains(word, " ") {
+		return "", false
+	}
+	// If the word names a grounded noun (e.g. the fruit "orange"), leave it to definition.
+	if topic.Concept != nil && topic.Concept.Category == "noun" && !d.colourCells[topic.Concept.ID] {
+		return "", false
+	}
+	cell, ok := d.colourCellForWord(word, lang)
+	if !ok {
+		return "", false
+	}
+	colEN := strings.TrimPrefix(cell.Content, "col:")
+	colOut := d.learnedColorFor(cell.Content, lang)
+	if colOut == "" {
+		colOut = word
+	}
+	var names []string
+	seen := map[string]bool{}
+	if rel := d.resolveRelation(colEN); rel != nil {
+		if grounds, err := d.store.LinksFromRel([]uint64{rel.ID}, memory.RelGrounds); err == nil {
+			for _, g := range grounds {
+				ags, err := d.store.LinksFromRel([]uint64{g.To}, memory.RelAgent)
+				if err != nil || len(ags) == 0 {
+					continue
+				}
+				if pats, err := d.store.LinksFromRel([]uint64{g.To}, memory.RelPatient); err == nil && len(pats) > 0 {
+					continue
+				}
+				if frags, err := d.store.FragmentsByIDs([]uint64{ags[0].To}); err == nil && len(frags) == 1 {
+					n := d.conceptName(frags[0].ID, frags[0].Content, lang)
+					if n != "" && !seen[n] {
+						seen[n] = true
+						names = append(names, n)
+					}
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		if lang == "tr" {
+			return upperFirst(colOut) + " bir renktir.", true
+		}
+		return upperFirst(colOut) + " is a colour.", true
+	}
+	sort.Strings(names)
+	if len(names) > 4 {
+		names = names[:4]
+	}
+	if lang == "tr" {
+		return upperFirst(d.coordinatedNP(lang, names)) + " " + colOut + ".", true
+	}
+	defNames := make([]string, len(names))
+	for i, n := range names {
+		defNames[i] = d.gram.DefiniteNP(lang, "agent", n)
+	}
+	cop, _ := d.gram.CopulaPerson(lang, "3sg", false)
+	if len(defNames) > 1 {
+		cop, _ = d.gram.CopulaPerson(lang, "1pl", false)
+	}
+	if cop == "" {
+		if len(defNames) > 1 {
+			cop = "are"
+		} else {
+			cop = "is"
+		}
+	}
+	return upperFirst(grammar.JoinAnd(defNames)) + " " + cop + " " + colOut + ".", true
+}
+
 // GOLEM's own eye. Perception is not a caption handed in from outside; it is measured
 // here, from the pixels, in the same interpretable attributes its lessons are captioned
 // with -- a dominant colour, a gross shape, a lightness -- so what it sees is described

@@ -148,6 +148,16 @@ func (n *System) SuppressSleep(amount float64) {
 	}
 }
 
+// SettleCalm eases alertness slightly back toward baseline and recovers a small
+// measure of calm (capped at resting baseline 0.55 so dialogue alone never
+// forces sleep) after an understood conversational turn.
+func (n *System) SettleCalm() {
+	n.state.Noradrenaline += (0.1 - n.state.Noradrenaline) * 0.25
+	if n.state.Serotonin < 0.55 {
+		n.state.Serotonin += (0.55 - n.state.Serotonin) * 0.15
+	}
+}
+
 // WakeRested ends a consolidation: calm resets to baseline and sleep need is
 // discharged, so the next night has to be earned by fresh activity building the
 // need again and quiet granting the permission.

@@ -143,6 +143,82 @@ verb:en:eat	eat eats ate eaten	en
 verb:en:read	read reads read read	en
 verb:en:run	run runs ran run	en
 verb:en:see	see sees saw seen	en	
+verb:en:bend	bend bends bent bent	en
+verb:en:bite	bite bites bit bitten	en
+verb:en:blow	blow blows blew blown	en
+verb:en:break	break breaks broke broken	en
+verb:en:bring	bring brings brought brought	en
+verb:en:build	build builds built built	en
+verb:en:burn	burn burns burnt burnt	en
+verb:en:buy	buy buys bought bought	en
+verb:en:catch	catch catches caught caught	en
+verb:en:choose	choose chooses chose chosen	en
+verb:en:come	come comes came come	en
+verb:en:cut	cut cuts cut cut	en
+verb:en:dig	dig digs dug dug	en
+verb:en:draw	draw draws drew drawn	en
+verb:en:drink	drink drinks drank drunk	en
+verb:en:drive	drive drives drove driven	en
+verb:en:fall	fall falls fell fallen	en
+verb:en:feed	feed feeds fed fed	en
+verb:en:feel	feel feels felt felt	en
+verb:en:find	find finds found found	en
+verb:en:fly	fly flies flew flown	en
+verb:en:freeze	freeze freezes froze frozen	en
+verb:en:get	get gets got gotten	en
+verb:en:give	give gives gave given	en
+verb:en:go	go goes went gone	en
+verb:en:grow	grow grows grew grown	en
+verb:en:hang	hang hangs hung hung	en
+verb:en:hear	hear hears heard heard	en
+verb:en:hide	hide hides hid hidden	en
+verb:en:hit	hit hits hit hit	en
+verb:en:hold	hold holds held held	en
+verb:en:keep	keep keeps kept kept	en
+verb:en:lead	lead leads led led	en
+verb:en:leave	leave leaves left left	en
+verb:en:lose	lose loses lost lost	en
+verb:en:make	make makes made made	en
+verb:en:meet	meet meets met met	en
+verb:en:pay	pay pays paid paid	en
+verb:en:put	put puts put put	en
+verb:en:ride	ride rides rode ridden	en
+verb:en:ring	ring rings rang rung	en
+verb:en:rise	rise rises rose risen	en
+verb:en:say	say says said said	en
+verb:en:sell	sell sells sold sold	en
+verb:en:send	send sends sent sent	en
+verb:en:set	set sets set set	en
+verb:en:shake	shake shakes shook shaken	en
+verb:en:shine	shine shines shone shone	en
+verb:en:shoot	shoot shoots shot shot	en
+verb:en:show	show shows showed shown	en
+verb:en:shut	shut shuts shut shut	en
+verb:en:sing	sing sings sang sung	en
+verb:en:sink	sink sinks sank sunk	en
+verb:en:sit	sit sits sat sat	en
+verb:en:sleep	sleep sleeps slept slept	en
+verb:en:speak	speak speaks spoke spoken	en
+verb:en:spend	spend spends spent spent	en
+verb:en:spin	spin spins spun spun	en
+verb:en:split	split splits split split	en
+verb:en:spread	spread spreads spread spread	en
+verb:en:stand	stand stands stood stood	en
+verb:en:steal	steal steals stole stolen	en
+verb:en:stick	stick sticks stuck stuck	en
+verb:en:strike	strike strikes struck struck	en
+verb:en:swim	swim swims swam swum	en
+verb:en:swing	swing swings swung swung	en
+verb:en:take	take takes took taken	en
+verb:en:teach	teach teaches taught taught	en
+verb:en:tear	tear tears tore torn	en
+verb:en:tell	tell tells told told	en
+verb:en:think	think thinks thought thought	en
+verb:en:throw	throw throws threw thrown	en
+verb:en:wear	wear wears wore worn	en
+verb:en:weave	weave weaves wove woven	en
+verb:en:win	win wins won won	en
+verb:en:write	write writes wrote written	en
 fw:tr:anlat	anlat	tr	speech
 fw:tr:açıkla	açıkla	tr	speech
 fw:tr:söyle	söyle	tr	speech
@@ -589,6 +665,8 @@ infl:tr:indef:90	rule|90|prefix||bir 	tr
 prep:en:in	in	en
 prep:en:on	on	en
 prep:en:under	under	en
+prep:en:at	at	en
+prep:en:from	from	en
 prep:la:in	in	la
 prep:la:on	super	la
 prep:la:under	sub	la

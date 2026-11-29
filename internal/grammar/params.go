@@ -41,6 +41,7 @@ type Params struct {
 	sortals    map[string]map[string]string   // lang -> form -> kind
 	haps       map[string]map[string]hapEntry // lang -> form -> predicate and tense
 	verbs      map[string]verbEN              // base -> principal parts (en)
+	verbByForm map[string]verbEN              // unambiguous past/participle -> principal parts (en)
 	verbsTR    map[string]verbTR              // base -> form set (tr)
 	verbFinals map[string]bool                // lang -> the verb closes the clause (sov)
 	caseLangs  map[string]bool                // lang -> roles come from case, not position (free order)
@@ -118,6 +119,7 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 		sortals:     map[string]map[string]string{},
 		haps:        map[string]map[string]hapEntry{},
 		verbs:       map[string]verbEN{},
+		verbByForm:  map[string]verbEN{},
 		verbsTR:     map[string]verbTR{},
 		verbFinals:  map[string]bool{},
 		caseLangs:   map[string]bool{},
@@ -241,6 +243,24 @@ func Compile(entries []Param, lexMass map[string]float64) *Params {
 	}
 	p.finalizeMorphRules()
 	p.finalizePatterns()
+	// Index unambiguous irregular past/participle forms back to their principal
+	// parts so already-past relation lemmas (e.g. "held", "bent") do not get
+	// double-inflected ("helded", "bented") on realization.
+	ambiguousVerbForms := map[string]bool{
+		"saw": true, "found": true, "wound": true, "fell": true,
+		"ground": true, "lay": true, "left": true, "rose": true,
+	}
+	for _, v := range p.verbs {
+		for _, form := range []string{v.past, v.part} {
+			if form == "" || form == v.base || ambiguousVerbForms[form] {
+				continue
+			}
+			if _, isBase := p.verbs[form]; isBase {
+				continue
+			}
+			p.verbByForm[form] = v
+		}
+	}
 	return p
 }
 
@@ -291,11 +311,22 @@ func (p *Params) get() *Params {
 // refinement, "wh:what" naming the interrogative's type; the broad class
 // before the colon is what classification reads, the refinement riding in a
 // dedicated accessor the way an event verb's tense does.
+func normLang(lang string) string {
+	if lang == "" {
+		return "en"
+	}
+	return lang
+}
+
 func (p *Params) category(lang, form string) string {
+	lang = normLang(lang)
 	if _, ok := p.haps[lang][form]; ok {
 		return catHap
 	}
 	cat := p.categories[lang][form]
+	if cat == "" && p.LocativePrep(lang, form) {
+		return catFn
+	}
 	if i := strings.IndexByte(cat, ':'); i >= 0 {
 		return cat[:i]
 	}
@@ -355,6 +386,7 @@ func (p *Params) propertyName(lang, form string) string {
 // alphabetically, keeps the choice stable; it falls back to the type itself.
 func (p *Params) WhSurface(lang, whType string) string {
 	p = p.get()
+	lang = normLang(lang)
 	best := ""
 	for form, cat := range p.categories[lang] {
 		if cat != "wh:"+whType && !(cat == "wh" && form == whType) {
@@ -377,8 +409,14 @@ func (p *Params) WhSurface(lang, whType string) string {
 // filled and flushed exactly as before; only this accessor reads the refinement.
 func (p *Params) LocativePrep(lang, form string) bool {
 	p = p.get()
-	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
-		return spec == "locative"
+	lang = normLang(lang)
+	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok && spec == "locative" {
+		return true
+	}
+	// Spatial prepositions in prep:<lang>:* (in, on, under, at) remain locative
+	// even after the relation word itself accumulates lived naming mass.
+	if canon, ok := p.prepRev[lang][strings.ToLower(strings.TrimSpace(form))]; ok {
+		return canon == "in" || canon == "on" || canon == "under" || canon == "at"
 	}
 	return false
 }
@@ -389,6 +427,7 @@ func (p *Params) LocativePrep(lang, form string) bool {
 // class the parser reads is still "fn"; only this accessor reads the refinement.
 func (p *Params) TopicPrep(lang, form string) bool {
 	p = p.get()
+	lang = normLang(lang)
 	if spec, ok := strings.CutPrefix(p.categories[lang][form], "fn:"); ok {
 		return spec == "topic"
 	}
@@ -499,6 +538,7 @@ func (p *Params) FallbackWord(lang, form string) bool {
 // copula English would use ("there is", "X has").
 func (p *Params) Existential(lang, form string) bool {
 	p = p.get()
+	lang = normLang(lang)
 	return p.categories[lang][form] == "exist"
 }
 
@@ -508,6 +548,7 @@ func (p *Params) Existential(lang, form string) bool {
 // string and false mean the form is no postposition.
 func (p *Params) Postposition(lang, form string) (string, bool) {
 	p = p.get()
+	lang = normLang(lang)
 	if spec, ok := strings.CutPrefix(p.categories[lang][form], "postp:"); ok {
 		return spec, true
 	}
@@ -519,6 +560,7 @@ func (p *Params) Postposition(lang, form string) (string, bool) {
 // no postposition for it (so the general locative case is used instead).
 func (p *Params) PostpositionFor(lang, prep string) (string, bool) {
 	p = p.get()
+	lang = normLang(lang)
 	want := "postp:" + prep
 	for form, cat := range p.categories[lang] {
 		if cat == want {
@@ -605,6 +647,9 @@ func (p *Params) IsFunctionWord(lang, form string) bool {
 // holds no entry.
 func (p *Params) verb(base string) verbEN {
 	if v, ok := p.verbs[base]; ok {
+		return v
+	}
+	if v, ok := p.verbByForm[base]; ok {
 		return v
 	}
 	return regularVerbEN(base)

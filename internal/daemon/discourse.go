@@ -442,11 +442,19 @@ func salientFacts(facts []focusFact, ceiling int) []focusFact {
 // like with like: what it is compared on, where it is, what it did, what was done to it. The
 // bucket is read from the relation's grounded kind and the focus's role, never from a surface
 // word, so the grouping is the same whatever tongue the description is later spoken in.
+func (d *Daemon) factIsPrepositional(relContent string) bool {
+	if d.factIsLocative(relContent) {
+		return true
+	}
+	_, ok := d.gram.Preposition("en", relContent)
+	return ok
+}
+
 func (d *Daemon) aspectKey(f focusFact) string {
 	switch {
 	case d.factIsComparative(f.rel):
 		return "comparison"
-	case d.factIsLocative(f.rel):
+	case d.factIsPrepositional(f.rel):
 		return "location"
 	default:
 		return "action:" + f.focusRole
@@ -851,7 +859,7 @@ func (d *Daemon) renderFactsCapped(lang, focusName string, facts []focusFact, pa
 	// co-argument set; a group of several verbs speaks once, the verbs joined at realization.
 	actionVerbs := map[string][]string{}
 	for _, k := range order {
-		if d.factIsLocative(k.rel) || d.factIsComparative(k.rel) {
+		if d.factIsPrepositional(k.rel) || d.factIsComparative(k.rel) {
 			continue
 		}
 		gk := actionGroupKey(k.role, coargs[k])
@@ -865,11 +873,12 @@ func (d *Daemon) renderFactsCapped(lang, focusName string, facts []focusFact, pa
 	actionRun := 0                     // consecutive actions by the focus, so a further one reads as an addition
 	for _, k := range order {
 		names := coargs[k]
-		// A locative relation speaks as a copula with a preposition ("the leaf is on
-		// the tree"), not as a verb. The figure is the relation's agent and the
-		// ground its patient, so the focus is the figure when it stood as agent and
-		// the ground when it stood as patient; the co-arguments fill the other side.
-		if d.factIsLocative(k.rel) {
+		// A locative or prepositional relation speaks as a copula with a preposition
+		// ("the leaf is on the tree", "wood is from the tree"), not as a verb.
+		// The figure is the relation's agent and the ground its patient, so the focus
+		// is the figure when it stood as agent and the ground when it stood as patient;
+		// the co-arguments fill the other side.
+		if d.factIsPrepositional(k.rel) {
 			actionRun = 0 // a placement is not an action, so it breaks an addition run
 			prep := k.rel // the canonical preposition the tongue renders by
 			given := continuation || len(clauses) > 0

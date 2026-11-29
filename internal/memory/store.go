@@ -391,7 +391,7 @@ func (s *Store) sleepTx(ex sqlExecer, decay, floor float64, spareSemantic bool) 
 	// one, read off the groundings on a night when both still stood richly grounded, and its
 	// whole use is to be climbed after that broader grounding has thinned; fading it with
 	// disuse would take the rung away exactly when a member needs it.
-	spared := []any{RelNames, RelComparativeForm, RelKindOf}
+	spared := []any{RelNames, RelComparativeForm, RelKindOf, RelLocative, RelPartWhole, RelPossessive, RelTransitive, RelSymmetric, RelScale, RelOpposite}
 	if s.SpareOstension {
 		spared = append(spared, RelOstends)
 	}

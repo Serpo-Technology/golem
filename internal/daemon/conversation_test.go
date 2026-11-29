@@ -10,6 +10,7 @@ import (
 	"golem/internal/grammar"
 	"golem/internal/memory"
 	"golem/internal/senses"
+	"golem/wire"
 )
 
 // A plain request drives the matching internal act: "recall the disk"
@@ -751,4 +752,165 @@ func TestSelfStateReflectsLiveLimbicChemistry(t *testing.T) {
 	if got := say(t, d2, "how are you?").Say; got != "I am curious and engaged." {
 		t.Fatalf("high dopamine should report curious, got %q", got)
 	}
+}
+
+func TestConversationalWiringFixes(t *testing.T) {
+	// 1. Irregular past verbs and prepositional relations never double-inflect or
+	// conjugate prepositions as verbs ("helded", "bented", "oned", "fromed").
+	t.Run("irregular_verbs_and_prepositions", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "gale")
+		groundNoun(t, d, "tree")
+		groundNoun(t, d, "forest")
+		groundNoun(t, d, "cherry")
+		say(t, d, "the gale bent the tree")
+		say(t, d, "the forest held the tree")
+		say(t, d, "the cherry is on the tree")
+		got := say(t, d, "what do you know about a tree?").Say
+		for _, bad := range []string{"bented", "helded", "oned", " ons "} {
+			if strings.Contains(strings.ToLower(got), bad) {
+				t.Fatalf("broken verb/preposition inflection %q in %q", bad, got)
+			}
+		}
+		if !strings.Contains(strings.ToLower(got), "bent") || !strings.Contains(strings.ToLower(got), "held") {
+			t.Fatalf("expected irregular past verbs bent/held in %q", got)
+		}
+		if !strings.Contains(strings.ToLower(got), "is on the tree") {
+			t.Fatalf("expected copular locative realization in %q", got)
+		}
+	})
+
+	// 2. Untagged English spatial "the book is on the table" marks locative and
+	// answers "where is the book?"; unknown spatial location admits ignorance
+	// instead of reporting the vision channel; "lamp" does not match "clamp".
+	t.Run("spatial_where_and_word_boundaries", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "book")
+		groundNoun(t, d, "table")
+		groundNoun(t, d, "wolf")
+		sayRaw := func(text string) string {
+			resp, _, _ := d.handle(wire.Request{Cmd: "tell", Content: text}, nil)
+			return resp.Say
+		}
+		sayRaw("the book is on the table")
+		if got := sayRaw("where is the book?"); got != "The book is on the table." {
+			t.Fatalf("untagged English where-is failed: got %q", got)
+		}
+		if got := sayRaw("where is the wolf?"); strings.Contains(strings.ToLower(got), "channel") {
+			t.Fatalf("spatial where-is must not fall back to channel history: got %q", got)
+		}
+		if containsWholePhrase("a tight metal clamp", "lamp") {
+			t.Fatalf("whole-phrase check must not match lamp inside clamp")
+		}
+		if !containsWholePhrase("a bright brass lamp", "lamp") {
+			t.Fatalf("whole-phrase check should match lamp as a whole word")
+		}
+	})
+
+	// 3. Scale pole lookup resolves structurally even when the pole word also
+	// names a noun ("light"), and RelScale / RelLocative survive sleep cycles.
+	t.Run("scale_pole_structural_and_sleep_durable", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "light")
+		resp, _, _ := d.handle(wire.Request{Cmd: "scale", Content: "weight", Query: "heavy", Command: "light", Lang: "en"}, nil)
+		if !resp.OK {
+			t.Fatalf("scale command failed: %+v", resp)
+		}
+		if r1, _, _ := d.handle(wire.Request{Cmd: "cmpform", Content: "heavy", Query: "heavier", Lang: "en"}, nil); !r1.OK {
+			t.Fatalf("cmpform heavy failed: %+v", r1)
+		}
+		if r2, _, _ := d.handle(wire.Request{Cmd: "cmpform", Content: "light", Query: "lighter", Lang: "en"}, nil); !r2.OK {
+			t.Fatalf("cmpform light failed: %+v", r2)
+		}
+		for range 5 {
+			d.sleepCycle()
+		}
+		groundNoun(t, d, "light")
+		groundNoun(t, d, "feather")
+		groundNoun(t, d, "rock")
+		if got := say(t, d, "a feather is lighter than a rock").Say; got != "I see." {
+			t.Fatalf("lighter comparison should succeed even when light is also a noun: %q", got)
+		}
+		if got := say(t, d, "is a rock heavier than a feather?").Say; !strings.HasPrefix(got, "Yes") {
+			t.Fatalf("expected Yes for converse heavier query, got %q", got)
+		}
+	})
+
+	// 4. Intransitive causal "the cat ran because the dog barked" answers "why did the cat run?".
+	t.Run("intransitive_because_why", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "cat")
+		groundNoun(t, d, "dog")
+		if got := say(t, d, "the cat ran because the dog barked").Say; got != "I see." {
+			t.Fatalf("intransitive because should be acknowledged, got %q", got)
+		}
+		if got := say(t, d, "why did the cat run?").Say; got != "Because the dog barked." {
+			t.Fatalf("expected intransitive causal answer, got %q", got)
+		}
+	})
+
+	// 5. Subject-repair retracts the overturned subject proposition as well as
+	// teaching the replacement subject.
+	t.Run("subject_repair_retraction", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "wolf")
+		groundNoun(t, d, "fox")
+		groundNoun(t, d, "rabbit")
+		say(t, d, "the wolf chased the rabbit")
+		if got := say(t, d, "did the wolf chase the rabbit?").Say; got != "Yes, the wolf chased the rabbit." {
+			t.Fatalf("expected wolf chase affirmed, got %q", got)
+		}
+		if got := say(t, d, "no, the fox chased the rabbit").Say; !strings.Contains(got, "The fox chased the rabbit.") {
+			t.Fatalf("expected fox repair confirmation, got %q", got)
+		}
+		if got := say(t, d, "did the wolf chase the rabbit?").Say; got != "No, the wolf did not chase the rabbit." {
+			t.Fatalf("overturned wolf claim should be retracted, got %q", got)
+		}
+		if got := say(t, d, "did the fox chase the rabbit?").Say; got != "Yes, the fox chased the rabbit." {
+			t.Fatalf("repaired fox claim should be affirmed, got %q", got)
+		}
+	})
+
+	// 6. Plural role argument ("what has wings?"), preposition role ("what lives in the forest?"),
+	// and colour attribute questions ("what colour is the lemon?", "what is red?").
+	t.Run("what_verb_and_colour_questions", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "bird")
+		groundNoun(t, d, "wing")
+		groundNoun(t, d, "bear")
+		groundNoun(t, d, "forest")
+		groundNoun(t, d, "lemon")
+		groundNoun(t, d, "cherry")
+		groundNoun(t, d, "rose")
+		say(t, d, "a bird has a wing")
+		say(t, d, "a bear is in a forest")
+		say(t, d, "a lemon is yellow")
+		say(t, d, "a cherry is red")
+		say(t, d, "a rose is red")
+
+		if got := say(t, d, "what has wings?").Say; !strings.Contains(strings.ToLower(got), "bird") {
+			t.Fatalf("what has wings should answer bird, got %q", got)
+		}
+		if got := say(t, d, "what lives in the forest?").Say; !strings.Contains(strings.ToLower(got), "bear") {
+			t.Fatalf("what lives in the forest should answer bear, got %q", got)
+		}
+		if got := say(t, d, "what colour is the lemon?").Say; got != "The lemon is yellow." {
+			t.Fatalf("what colour is the lemon failed: got %q", got)
+		}
+		if got := say(t, d, "what is red?").Say; got != "The cherry and the rose are red." {
+			t.Fatalf("what is red failed: got %q", got)
+		}
+	})
+
+	// 7. Calm conversational turns settle instead of pegging NA at 1.0 ("tense and alert").
+	t.Run("calm_conversation_limbic_settling", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		groundNoun(t, d, "wolf")
+		say(t, d, "hello")
+		say(t, d, "what is a wolf?")
+		say(t, d, "what is a wolf?")
+		if got := say(t, d, "how are you?").Say; got != "I am calm and rested." {
+			t.Fatalf("calm multi-turn chat should remain calm, got %q", got)
+		}
+	})
 }

@@ -122,6 +122,12 @@ nap
 # the converse. Each English comparative is followed back to back by its Turkish
 # form so "daha büyük" joins the same relation as "bigger".
 log "=== size: lion > horse > dog > cat > mouse > snail (bilingual) ==="
+$GOLEM scale size big small >/dev/null 2>&1 || true
+$GOLEM scale --lang tr size büyük küçük >/dev/null 2>&1 || true
+$GOLEM cmpform big bigger >/dev/null 2>&1 || true
+$GOLEM cmpform small smaller >/dev/null 2>&1 || true
+$GOLEM cmpform --lang tr büyük "daha büyük" >/dev/null 2>&1 || true
+$GOLEM cmpform --lang tr küçük "daha küçük" >/dev/null 2>&1 || true
 narrate "a lion is bigger than a horse"; narrate_tr "aslan attan daha büyük"
 narrate "a horse is bigger than a dog";  narrate_tr "at köpekten daha büyük"
 narrate "a dog is bigger than a cat";    narrate_tr "köpek kediden daha büyük"
@@ -132,6 +138,12 @@ nap
 
 # --- Speed scale -------------------------------------------------------------
 log "=== speed: horse > dog > snail ==="
+$GOLEM scale speed fast slow >/dev/null 2>&1 || true
+$GOLEM scale --lang tr speed hızlı yavaş >/dev/null 2>&1 || true
+$GOLEM cmpform fast faster >/dev/null 2>&1 || true
+$GOLEM cmpform slow slower >/dev/null 2>&1 || true
+$GOLEM cmpform --lang tr hızlı "daha hızlı" >/dev/null 2>&1 || true
+$GOLEM cmpform --lang tr yavaş "daha yavaş" >/dev/null 2>&1 || true
 narrate "a horse is faster than a dog"
 narrate "a dog is faster than a snail"
 narrate "a dog is slower than a horse"      # discovers slower <-> faster

@@ -49,13 +49,21 @@ func (d *Daemon) holoAnalogy(a, b, c *memory.Fragment) (uint64, bool) {
 	if len(recB) != holoDim || len(recC) != holoDim {
 		return 0, false // a record from a prior width is not one to bind against: gap until re-encoded
 	}
-	// Bind a into c's frame, unbind by b's frame: the role that binds a in b is the role whose filler
-	// in c falls out, plus the noise cleanup removes.
-	query := vsa.Unbind(vsa.Bind(d.holoAtom(a.ID), f32ToHV(recC)), f32ToHV(recB))
-
+	// Recover the role vector that binds a in b's frame: Unbind(recB, a).
+	// Cleaning that intermediate role vector against the relation-role codebook
+	// removes cross-term noise (K terms instead of K^2) before unbinding recC.
+	// If no role atom clearly stands out above noise, fall back to direct
+	// uncleaned binding Unbind(Bind(a, recC), recB).
 	concepts, err := d.grownConcepts()
 	if err != nil {
 		return 0, false
+	}
+	hvB, hvC := f32ToHV(recB), f32ToHV(recC)
+	var query vsa.HV
+	if cleanRole, ok := d.cleanupHoloRole(vsa.Unbind(hvB, d.holoAtom(a.ID)), concepts); ok {
+		query = vsa.Unbind(hvC, cleanRole)
+	} else {
+		query = vsa.Unbind(vsa.Bind(d.holoAtom(a.ID), hvC), hvB)
 	}
 	exclude := map[uint64]bool{a.ID: true, b.ID: true, c.ID: true}
 	var topID uint64
@@ -83,10 +91,17 @@ func (d *Daemon) holoAnalogy(a, b, c *memory.Fragment) (uint64, bool) {
 		return 0, false
 	}
 	// Estimate the background noise distribution from the other n-1 candidates so a genuine
-	// outlier does not inflate its own noise std when the codebook is small.
+	// outlier does not inflate its own noise std when the codebook is small, shrinking small-N
+	// sample variance toward the analytical unit-sphere HRR noise variance (1/holoDim) so tiny
+	// codebooks do not suffer wild chi-squared std swings across arbitrary concept IDs.
+	const priorDF = 16.0
 	bgN := float64(n - 1)
 	mean := (sum - topScore) / bgN
-	variance := (sumSq-topScore*topScore)/bgN - mean*mean
+	empVar := (sumSq-topScore*topScore)/bgN - mean*mean
+	if empVar < 0 {
+		empVar = 0
+	}
+	variance := (bgN*empVar + priorDF*(1.0/float64(holoDim))) / (bgN + priorDF)
 	if variance <= 0 {
 		return 0, false // a degenerate codebook (all alike) can name no outlier
 	}
@@ -95,4 +110,50 @@ func (d *Daemon) holoAnalogy(a, b, c *memory.Fragment) (uint64, bool) {
 		return 0, false // not a clear outlier above the codebook noise: the honest gap
 	}
 	return topID, true
+}
+
+// cleanupHoloRole snaps a noisy unbound role vector to the nearest relation-role
+// atom in the codebook when it clears the same outlier gate, keeping cross-term
+// noise linear (K) instead of quadratic (K^2) during frame-to-frame mapping.
+func (d *Daemon) cleanupHoloRole(roleQuery vsa.HV, concepts []*memory.Fragment) (vsa.HV, bool) {
+	slots := []string{memory.RelPatient, memory.RelAgent, "sym"}
+	var bestHV vsa.HV
+	topScore, secondScore := math.Inf(-1), math.Inf(-1)
+	var sum, sumSq float64
+	n := 0
+	for _, c := range concepts {
+		if c.Category != "relation" {
+			continue
+		}
+		for _, slot := range slots {
+			atom := d.holoRoleAtom(c.ID, slot)
+			score := vsa.Cosine(roleQuery, atom)
+			sum += score
+			sumSq += score * score
+			n++
+			switch {
+			case score > topScore:
+				secondScore = topScore
+				topScore = score
+				bestHV = atom
+			case score > secondScore:
+				secondScore = score
+			}
+		}
+	}
+	if bestHV == nil || n < 3 || topScore < 0.20 {
+		return nil, false
+	}
+	const priorDF = 16.0
+	bgN := float64(n - 1)
+	mean := (sum - topScore) / bgN
+	empVar := (sumSq-topScore*topScore)/bgN - mean*mean
+	if empVar < 0 {
+		empVar = 0
+	}
+	std := math.Sqrt((bgN*empVar + priorDF*(1.0/float64(holoDim))) / (bgN + priorDF))
+	if std <= 0 || (topScore-mean)/std < vsaZFloor || (topScore-secondScore)/std < vsaZMargin {
+		return nil, false
+	}
+	return bestHV, true
 }

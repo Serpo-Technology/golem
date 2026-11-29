@@ -1301,27 +1301,56 @@ func (d *Daemon) planRepairFact(frame grammar.Frame, raw string, momentID uint64
 	if err != nil || rel == nil {
 		return "", false
 	}
-	// A claim GOLEM made about the same subject and relation, but a different
-	// object, is what the correction overturns. Retract it everywhere it is held.
-	for _, c := range append([]claim(nil), d.claims...) {
-		if !c.affirmed || c.agent != agent.Concept.ID || c.rel != rel.Content || c.patient == patient.Concept.ID {
-			continue
-		}
-		d.held.forget(c.rel, c.agent, c.patient)
-		if err := d.store.ForgetBelief(c.rel, c.agent, c.patient); err != nil {
+	// A claim GOLEM made about the same relation sharing either the subject (object
+	// correction: "no, the dog chased the rabbit") or the object (subject correction:
+	// "no, the fox chased the rabbit") is what the correction overturns. Retract it
+	// everywhere it is held.
+	retractedAny := false
+	retractPair := func(relName string, agID, patID uint64) {
+		d.held.forget(relName, agID, patID)
+		if err := d.store.ForgetBelief(relName, agID, patID); err != nil {
 			fmt.Fprintf(d.out, "belief retire error: %v\n", err)
 		}
-		retracted := d.retractProposition(c.rel, c.agent, c.patient)
-		d.removeThreadProp(c.rel, c.agent, c.patient)
-		d.removeClaim(c.rel, c.agent, c.patient)
-		// The retracted claim's own proof goes with it, and every claim that
-		// drew on the retracted moments is cut at its support: the guesses
-		// that leaned on the overturned fact retract too, not only the claims
-		// that named it.
-		for _, t := range d.claimTraces(c.rel, c.agent, c.patient) {
+		retracted := d.retractProposition(relName, agID, patID)
+		// Record a standing denial on the corrected-away proposition so neighbour
+		// resemblance (e.g. fox -> wolf) does not immediately re-propose it as "Probably".
+		if err := d.store.LinkRel(agID, patID, denyRel(relName), comprehendWeight); err != nil {
+			fmt.Fprintf(d.out, "repair denial store error: %v\n", err)
+		}
+		d.removeThreadProp(relName, agID, patID)
+		d.removeClaim(relName, agID, patID)
+		for _, t := range d.claimTraces(relName, agID, patID) {
 			d.dropTrace(t)
 		}
 		d.cutSupport(retracted)
+		retractedAny = true
+	}
+	for _, c := range append([]claim(nil), d.claims...) {
+		if !c.affirmed || c.rel != rel.Content {
+			continue
+		}
+		sameAgentDiffPatient := c.agent == agent.Concept.ID && c.patient != patient.Concept.ID
+		samePatientDiffAgent := c.patient == patient.Concept.ID && c.agent != agent.Concept.ID
+		if !sameAgentDiffPatient && !samePatientDiffAgent {
+			continue
+		}
+		retractPair(c.rel, c.agent, c.patient)
+	}
+	// If the speaker corrects a proposition they just stated before GOLEM echoed
+	// it as a claim, retract the most recent conflicting thread proposition too.
+	if !retractedAny {
+		for _, p := range append([]threadProp(nil), d.threadProps...) {
+			if p.rel != rel.Content {
+				continue
+			}
+			sameAgentDiffPatient := p.agent == agent.Concept.ID && p.patient != patient.Concept.ID
+			samePatientDiffAgent := p.patient == patient.Concept.ID && p.agent != agent.Concept.ID
+			if !sameAgentDiffPatient && !samePatientDiffAgent {
+				continue
+			}
+			retractPair(p.rel, p.agent, p.patient)
+			break
+		}
 	}
 	// Write the corrected fact in the asked direction, and remember the exchange
 	// set it down; any guess about it retires, now that it is observed.
@@ -3498,6 +3527,36 @@ func (d *Daemon) resolveRelationSurface(lang, t string) *memory.Fragment {
 	return nil
 }
 
+// resolveRoleArg resolves a role-question token to a non-relation, non-scaffolding
+// concept, falling back through memory-resident plural analysis and case stems so
+// plural or inflected arguments ("wings" -> "wing", "köpeği" -> "köpek") match
+// their grounded concept.
+func (d *Daemon) resolveRoleArg(tok, lang string) *memory.Fragment {
+	valid := func(c *memory.Fragment) bool {
+		return c != nil && c.Category != "relation" && !d.scaffoldingConcept(c.ID)
+	}
+	if c := d.resolveConceptLang(tok, lang); valid(c) {
+		return c
+	}
+	if c := d.resolveConcept(tok); valid(c) {
+		return c
+	}
+	if lang == "" {
+		lang = "en"
+	}
+	for _, base := range d.gram.AnalyzeFeature(lang, "plural", tok) {
+		if c := d.resolveConceptLang(base, lang); valid(c) {
+			return c
+		}
+	}
+	for _, base := range d.gram.CaseStems(lang, tok) {
+		if c := d.resolveConceptLang(base, lang); valid(c) {
+			return c
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) analyzeRoleQuestion(lang, raw string) (rel, known, rival *memory.Fragment, knownRole, verb string) {
 	tokens, _ := grammar.Tokenize(raw)
 	var content []string
@@ -3538,17 +3597,42 @@ func (d *Daemon) analyzeRoleQuestion(lang, raw string) (rel, known, rival *memor
 	if verbIdx < 0 {
 		return nil, nil, nil, "", ""
 	}
+	type argCand struct {
+		concept *memory.Fragment
+		idx     int
+	}
+	var cands []argCand
 	for i, t := range content {
 		if i == verbIdx || i == proIdx {
 			continue
 		}
-		if c := d.resolveConcept(t); c != nil && c.Category != "relation" && !d.scaffoldingConcept(c.ID) {
-			known = c
-			break
+		if c := d.resolveRoleArg(t, lang); c != nil {
+			cands = append(cands, argCand{c, i})
+		}
+	}
+	knownIdx := -1
+	if len(cands) == 1 {
+		known, knownIdx = cands[0].concept, cands[0].idx
+	} else if len(cands) > 1 {
+		// When more than one token resolves (e.g. "what lives in the forest?" where
+		// "lives" stems to "life" before "in" and "forest" sits after "in"), prefer
+		// a candidate that actually holds facts under rel in its positional role.
+		for _, cand := range cands {
+			role := "agent"
+			if verbIdx < cand.idx {
+				role = "patient"
+			}
+			if len(d.gatherFacts(cand.concept, role, rel.Content)) > 0 {
+				known, knownIdx = cand.concept, cand.idx
+				break
+			}
+		}
+		if known == nil {
+			known, knownIdx = cands[0].concept, cands[0].idx
 		}
 	}
 	knownRole = "agent" // an argument precedes the verb; the wh-word is the object
-	if verbIdx == 0 {
+	if (knownIdx >= 0 && verbIdx < knownIdx) || (knownIdx < 0 && verbIdx == 0) {
 		knownRole = "patient" // the wh-word is the subject; the known argument is the patient
 	}
 	// A question whose only argument is the pro-form reads its referent from

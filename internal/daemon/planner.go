@@ -400,6 +400,9 @@ func (d *Daemon) anchorEpisodes(t grammar.Term) ([]uint64, grammar.Term) {
 		if f.Channel == "tell" {
 			continue
 		}
+		if !containsWholePhrase(f.Content, t.Phrase) && !containsWholePhrase(f.Template, t.Phrase) {
+			continue
+		}
 		ids = append(ids, f.ID)
 	}
 	if len(ids) > 0 {
@@ -1272,6 +1275,11 @@ func (d *Daemon) withFollowUp(frame grammar.Frame, answer string) string {
 		if !hasLetter(unknown) {
 			continue
 		}
+		// Skip phrases whose content words all resolve as known relations or
+		// inflected arguments (e.g. "has wings" after "what has wings?" was answered).
+		if d.spanAllKnown(frame.Lang, unknown) {
+			continue
+		}
 		// Asking is more than a reflex: the open question is held as a
 		// goal, and the drives keep hunting it until it resolves.
 		d.adoptGoal("learn", unknown)
@@ -1284,6 +1292,23 @@ func (d *Daemon) withFollowUp(frame grammar.Frame, answer string) string {
 		return answer + " " + ask
 	}
 	return answer
+}
+
+// spanAllKnown reports whether every content word in phrase already resolves to
+// a known relation or grounded argument concept in lang.
+func (d *Daemon) spanAllKnown(lang, phrase string) bool {
+	toks, _ := grammar.Tokenize(phrase)
+	checked := 0
+	for _, t := range toks {
+		if !d.gram.IsContentWord(lang, t) {
+			continue
+		}
+		checked++
+		if d.resolveRelationSurface(lang, t) == nil && d.resolveRoleArg(t, lang) == nil {
+			return false
+		}
+	}
+	return checked > 0
 }
 
 func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
@@ -1383,6 +1408,12 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 	// spoken. With the runtime closed or the words not a computation it returns
 	// nothing and the definition path below answers.
 	if line, ok := d.planComputation(frame, raw); ok {
+		return line
+	}
+
+	// Colour attribute questions ("what colour is the lemon?", "what is red?")
+	// read colour predicates and visual cells before falling through to noun definitions.
+	if line, ok := d.planColourQuestion(frame, raw); ok {
 		return line
 	}
 
@@ -1993,9 +2024,42 @@ func (d *Daemon) whenceAnchor(frame grammar.Frame, quals []grammar.Qualifier) gr
 	return frame.Agent
 }
 
+// containsWholePhrase reports whether phrase appears in text on whole-word
+// boundaries so "lamp" does not match inside "clamp".
+func containsWholePhrase(text, phrase string) bool {
+	phraseToks, _ := grammar.Tokenize(phrase)
+	if len(phraseToks) == 0 {
+		return false
+	}
+	textToks, _ := grammar.Tokenize(text)
+	if len(textToks) < len(phraseToks) {
+		return false
+	}
+	for i := 0; i <= len(textToks)-len(phraseToks); i++ {
+		match := true
+		for j, pt := range phraseToks {
+			if textToks[i+j] != pt {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 // planWhence answers when and where: the newest moment the anchor
 // stands for supplies its time or its channel.
 func (d *Daemon) planWhence(frame grammar.Frame, quals []grammar.Qualifier, chem limbic.State) string {
+	// A spatial copular question ("where is the wolf?") asks for a physical
+	// place, not which input channel observed the thing. When planWhere found
+	// no spatial relation, admit ignorance instead of reporting the vision channel.
+	if frame.Wh == "where" && frame.Action.Phrase == "be" {
+		return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
+			Negate: true, Patient: grammar.Term{Phrase: d.gram.WhSurface(frame.Lang, frame.Wh)}}, chem)
+	}
 	topic := d.whenceAnchor(frame, quals)
 	ids, face := d.anchorEpisodes(topic)
 	if len(ids) == 0 {

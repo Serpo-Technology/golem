@@ -1997,8 +1997,17 @@ func (d *Daemon) process(o senses.Observation, forced, bind bool) wire.ObserveRe
 		if o.Channel != thoughtChannel {
 			d.lastSurprise = time.Now()
 		}
-		d.chem.SpikeNoradrenaline(bits * limbic.NASpikePerBit)
-		d.chem.SuppressSleep(limbic.SleepSuppressOnSurprise)
+		naGain := 1.0
+		suppressGain := 1.0
+		if o.Channel == "tell" {
+			// Ordinary conversation carries high per-sentence string entropy
+			// (~7-8 bits per unique utterance) without being an environmental
+			// alarm; dampen the alert spike so calm dialogue does not peg NA at 1.0.
+			naGain = 0.20
+			suppressGain = 0.20
+		}
+		d.chem.SpikeNoradrenaline(bits * limbic.NASpikePerBit * naGain)
+		d.chem.SuppressSleep(limbic.SleepSuppressOnSurprise * suppressGain)
 	}
 
 	frag := &memory.Fragment{
@@ -3012,6 +3021,9 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		}
 		d.statementAbandoned = false
 		resp.Say, resp.Decision = d.plan(frame, req.Content, res.FragmentID)
+		if resp.Say != "" && !d.statementAbandoned && d.lastStuckText != strings.TrimSpace(req.Content) {
+			d.chem.SettleCalm()
+		}
 		// The words enter the lexicon only after the clause is read, so an
 		// inflection keys on the lemma comprehension has by now established: a
 		// verb's surface ("kovaladı") reinforces the relation word ("kovala")
@@ -3229,7 +3241,10 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if lang == "" {
 			lang = "en"
 		}
-		pole := d.resolveConcept(req.Content)
+		pole, _, _, ok := d.resolvePoleLang(req.Content, lang)
+		if !ok || pole == nil {
+			pole = d.resolveConcept(req.Content)
+		}
 		if pole == nil {
 			return wire.Response{Error: fmt.Sprintf("no gradable adjective matches %q", req.Content)}, false, false
 		}

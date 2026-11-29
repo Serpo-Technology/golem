@@ -43,7 +43,10 @@ func (d *Daemon) relationIsLocative(relID uint64) bool {
 // the answer paths use to render a clause with its preposition rather than a verb.
 func (d *Daemon) factIsLocative(relContent string) bool {
 	rel := d.resolveRelation(relContent)
-	return rel != nil && d.relationIsLocative(rel.ID)
+	if rel == nil {
+		return false
+	}
+	return d.relationIsLocative(rel.ID) || d.gram.LocativePrep("en", rel.Content)
 }
 
 // markPartWhole records that a relation holds one thing as part of another, a self-edge on the
@@ -618,33 +621,40 @@ func (d *Daemon) planLocativeWh(frame grammar.Frame, chem limbic.State) (string,
 	if frame.LocPrep == "" || (frame.Wh != "what" && frame.Wh != "which") {
 		return "", false
 	}
-	ground := frame.Agent.Concept
-	if ground == nil {
-		ground = frame.Patient.Concept
-	}
-	if ground == nil {
-		name := frame.Agent.Phrase
-		if name == "" {
-			name = frame.Patient.Phrase
+	var grounds []*memory.Fragment
+	addGround := func(t grammar.Term) {
+		c := t.Concept
+		if c == nil && t.Phrase != "" {
+			c = d.resolveConcept(t.Phrase)
 		}
-		ground = d.resolveConcept(name)
-	}
-	if ground == nil {
-		return "", false
-	}
-	d.noteFocus(ground)
-	groundName := d.conceptName(ground.ID, ground.Content, frame.Lang)
-	var clauses []string
-	for _, f := range d.gatherFacts(ground, "patient", frame.LocPrep) {
-		figure := d.conceptName(f.coID, f.coGloss, frame.Lang)
-		if cl, ok := d.locativeClause(frame.Lang, figure, frame.LocPrep, groundName, false, false, chem); ok {
-			clauses = append(clauses, cl)
+		if c != nil {
+			grounds = append(grounds, c)
 		}
 	}
-	if len(clauses) == 0 {
-		return "", false
+	// In "what lives in the forest?", the prepositional ground ("forest") sits in
+	// Patient while Agent may hold an unmapped verb token; check both and pick the
+	// ground that holds figures under frame.LocPrep.
+	addGround(frame.Patient)
+	addGround(frame.Agent)
+	for _, ground := range grounds {
+		facts := d.gatherFacts(ground, "patient", frame.LocPrep)
+		if len(facts) == 0 {
+			continue
+		}
+		d.noteFocus(ground)
+		groundName := d.conceptName(ground.ID, ground.Content, frame.Lang)
+		var clauses []string
+		for _, f := range facts {
+			figure := d.conceptName(f.coID, f.coGloss, frame.Lang)
+			if cl, ok := d.locativeClause(frame.Lang, figure, frame.LocPrep, groundName, false, false, chem); ok {
+				clauses = append(clauses, cl)
+			}
+		}
+		if len(clauses) > 0 {
+			return strings.Join(clauses, " "), true
+		}
 	}
-	return strings.Join(clauses, " "), true
+	return "", false
 }
 
 // planWhere answers "where is X" from the figure's locative relations: it walks

@@ -162,6 +162,67 @@ func (d *Daemon) scalePole(scaleContent, side string) *memory.Fragment {
 	return nil
 }
 
+// resolvePoleLang finds the gradable pole concept a word names in lang (carrying
+// both RelScale and a pole role). Structural resolution mirrors scaleDimension:
+// when a word like "light", "cold", or "big" also names a noun or percept in the
+// brain, voteNamed returns the non-class concept, so pole lookup filters by
+// structure instead. Falls back to resolveConceptLang for diacritic folding.
+func (d *Daemon) resolvePoleLang(base, lang string) (*memory.Fragment, uint64, string, bool) {
+	key := strings.ToLower(strings.TrimSpace(base))
+	if key == "" {
+		return nil, 0, "", false
+	}
+	if lang == "" {
+		lang = "en"
+	}
+	checkWords := func(words []*memory.Fragment) (*memory.Fragment, uint64, string, bool) {
+		if len(words) == 0 {
+			return nil, 0, "", false
+		}
+		words = preferTongue(words, lang)
+		ids := make([]uint64, 0, len(words))
+		for _, w := range words {
+			ids = append(ids, w.ID)
+		}
+		names, err := d.store.LinksFromRel(ids, memory.RelNames)
+		if err != nil {
+			return nil, 0, "", false
+		}
+		for _, e := range names {
+			frags, err := d.store.FragmentsByIDs([]uint64{e.To})
+			if err != nil || len(frags) != 1 {
+				continue
+			}
+			p := frags[0]
+			sid, sok := d.scaleOf(p)
+			if !sok {
+				continue
+			}
+			sg, gok := d.poleSign(p)
+			if !gok {
+				continue
+			}
+			return p, sid, sg, true
+		}
+		return nil, 0, "", false
+	}
+	if words, err := d.store.WordNodesByForms([]string{key}); err == nil {
+		if p, sid, sg, ok := checkWords(words); ok {
+			return p, sid, sg, true
+		}
+	}
+	// Fallback through resolveConceptLang so Turkish ASCII-folded inputs
+	// ("buyuk" -> "büyük") still reach their pole via diacritic resolution.
+	if p := d.resolveConceptLang(key, lang); p != nil {
+		if sid, sok := d.scaleOf(p); sok {
+			if sg, gok := d.poleSign(p); gok {
+				return p, sid, sg, true
+			}
+		}
+	}
+	return nil, 0, "", false
+}
+
 // comparativeToPole decomposes a comparative surface into the gradable pole it names,
 // its scale, and the sign of the ordering it asserts. It is the write and reasoning
 // path's one seam onto the surface, replacing the atomic relation lookup: the grammar
@@ -221,19 +282,11 @@ func (d *Daemon) comparativeToPole(surface, lang string) (pole *memory.Fragment,
 		}
 	}
 	for _, base := range bases {
-		// Resolve the base in the comparison's own tongue, so a Turkish comparative
-		// surface written in ASCII ("daha buyuk") reaches the diacritic fold gate and
-		// decomposes to the existing "büyük" pole rather than missing.
-		p := d.resolveConceptLang(base, lang)
-		if p == nil {
-			continue
-		}
-		sid, sok := d.scaleOf(p)
-		if !sok {
-			continue
-		}
-		sg, gok := d.poleSign(p)
-		if !gok {
+		// Resolve the base structurally to a pole in the comparison's tongue, so a
+		// word that also names a noun ("light", "cold") still resolves to its scale
+		// pole, and Turkish ASCII inputs ("daha buyuk") reach "büyük".
+		p, sid, sg, ok := d.resolvePoleLang(base, lang)
+		if !ok {
 			continue
 		}
 		if flip {
