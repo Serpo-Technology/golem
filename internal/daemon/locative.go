@@ -98,41 +98,99 @@ func (d *Daemon) partWholesGo(figureID uint64) []uint64 {
 // "part" so the relation a part-of clause stores is one concept however the clause was phrased.
 const partWholeRelation = "part-of"
 
-// comprehendPartWhole reads a part-of clause ("the leaf is part of the tree") into a part-whole
-// proposition: the construction's marker is "part of" between the part and the whole, so the figure
-// is the noun before it and the whole the noun after. The standard argument parse mistakes "of" for
-// the verb, so the construction is read here, before that path, the way the locative clause is. It
-// returns false when the clause is not a part-of one, so ordinary comprehension stands.
-func (d *Daemon) comprehendPartWhole(raw string, momentID uint64) bool {
-	tokens, _ := grammar.Tokenize(raw)
-	mark := -1
-	for i := 0; i+1 < len(tokens); i++ {
-		if tokens[i] == "part" && tokens[i+1] == "of" {
-			mark = i
-			break
+// partWholeRelationConcept resolves or mints the canonical part-of relation
+// directly (never letting an unrelated warm foreign verb capture it).
+func (d *Daemon) partWholeRelationConcept() *memory.Fragment {
+	if r := d.resolveRelation(partWholeRelation); r != nil {
+		d.markPartWhole(r.ID)
+		return r
+	}
+	tpl := "rel:en:" + partWholeRelation
+	if c, err := d.store.ConceptByTemplate(tpl); err == nil && c != nil {
+		d.markPartWhole(c.ID)
+		return c
+	}
+	c := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: partWholeRelation,
+		Template: tpl, Category: "relation", Limbic: d.chem.Snapshot(), Time: time.Now()}
+	if _, err := d.store.Encode(c); err != nil {
+		fmt.Fprintf(d.out, "part-whole relation mint error: %v\n", err)
+		return nil
+	}
+	d.nameRelationInTongue(c, partWholeRelation, "en")
+	d.markPartWhole(c.ID)
+	return c
+}
+
+// partOfMarker returns the tokenized part-whole marker phrase for a language
+// from memory (surface:<lang>:part_of, e.g. "part of", "parte de", "teil von").
+func (d *Daemon) partOfMarker(lang string) []string {
+	if lang == "" {
+		lang = "en"
+	}
+	phrase := strings.TrimSpace(d.gram.Word(lang, "part_of"))
+	if phrase == "" && lang == "en" {
+		phrase = "part of"
+	}
+	if phrase == "" {
+		return nil
+	}
+	toks, _ := grammar.Tokenize(phrase)
+	return toks
+}
+
+func findMarkerSeq(tokens, marker []string) int {
+	if len(marker) == 0 || len(tokens) < len(marker) {
+		return -1
+	}
+	for i := 0; i+len(marker) <= len(tokens); i++ {
+		match := true
+		for j, m := range marker {
+			if tokens[i+j] != m {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
 		}
 	}
-	if mark < 1 || mark+2 >= len(tokens) {
+	return -1
+}
+
+// comprehendPartWhole reads a part-of clause ("the leaf is part of the tree",
+// "el ala es parte de el pájaro") in any language carrying surface:<lang>:part_of
+// into a part-whole proposition.
+func (d *Daemon) comprehendPartWhole(lang, raw string, momentID uint64) bool {
+	if lang == "" {
+		lang = "en"
+	}
+	marker := d.partOfMarker(lang)
+	if len(marker) == 0 {
+		return false
+	}
+	tokens, _ := grammar.Tokenize(raw)
+	mark := findMarkerSeq(tokens, marker)
+	if mark < 1 || mark+len(marker) >= len(tokens) {
 		return false
 	}
 	resolveNoun := func(toks []string) *memory.Fragment {
 		for _, t := range toks {
-			if !d.gram.IsContentWord("en", t) {
-				continue // the determiner and the copula name no part or whole
+			if !d.gram.IsContentWord(lang, t) {
+				continue
 			}
-			if c := d.resolveConcept(t); c != nil && c.Category != "relation" {
+			if c := d.resolveConceptLang(t, lang); c != nil && c.Category != "relation" {
 				return c
 			}
 		}
 		return nil
 	}
 	part := resolveNoun(tokens[:mark])
-	whole := resolveNoun(tokens[mark+2:])
+	whole := resolveNoun(tokens[mark+len(marker):])
 	if part == nil || whole == nil || part.ID == whole.ID {
 		return false
 	}
-	rel, err := d.relationConcept(grammar.Term{Phrase: partWholeRelation}, "en")
-	if err != nil || rel == nil {
+	rel := d.partWholeRelationConcept()
+	if rel == nil {
 		return false
 	}
 	if err := d.store.Propose(rel.ID, momentID, part.ID, whole.ID, comprehendWeight); err != nil {
@@ -148,83 +206,91 @@ func (d *Daemon) comprehendPartWhole(raw string, momentID uint64) bool {
 	return true
 }
 
-// planPartWholePolar answers "is the wing part of the bird" from the stored
-// part-whole proposition, read before the is-a path would misread the clause
-// as a membership question ("is a wing a bird") and deny it. The marker is the
-// same "part of" surface the told construction reads. It declines when either
-// noun is unknown, so the ordinary paths stand.
+// planPartWholePolar answers "is the wing part of the bird" (or the equivalent
+// in any language defining surface:<lang>:part_of) from the stored part-whole
+// proposition, read before the is-a path would misread the clause as a
+// membership question.
 func (d *Daemon) planPartWholePolar(frame grammar.Frame, raw string) (string, bool) {
 	if frame.Force != grammar.ForceQuestion || frame.Wh != "" {
-		return "", false // a told part-of clause teaches; only the inverted question reads
+		return "", false
+	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	marker := d.partOfMarker(lang)
+	if len(marker) == 0 {
+		return "", false
 	}
 	tokens, _ := grammar.Tokenize(raw)
-	mark := -1
-	for i := 0; i+1 < len(tokens); i++ {
-		if tokens[i] == "part" && tokens[i+1] == "of" {
-			mark = i
-			break
-		}
-	}
-	if mark < 1 || mark+2 >= len(tokens) {
+	mark := findMarkerSeq(tokens, marker)
+	if mark < 1 || mark+len(marker) >= len(tokens) {
 		return "", false
 	}
 	resolveNoun := func(toks []string) *memory.Fragment {
 		for _, t := range toks {
-			if !d.gram.IsContentWord("en", t) {
+			if !d.gram.IsContentWord(lang, t) {
 				continue
 			}
-			if c := d.resolveConcept(t); c != nil && c.Category != "relation" {
+			if c := d.resolveConceptLang(t, lang); c != nil && c.Category != "relation" {
 				return c
 			}
 		}
 		return nil
 	}
 	part := resolveNoun(tokens[:mark])
-	whole := resolveNoun(tokens[mark+2:])
+	whole := resolveNoun(tokens[mark+len(marker):])
 	if part == nil || whole == nil || part.ID == whole.ID {
 		return "", false
 	}
 	d.noteFocus(part)
-	partName := d.conceptName(part.ID, part.Content, frame.Lang)
-	wholeName := d.conceptName(whole.ID, whole.Content, frame.Lang)
+	partName := d.gram.DefiniteForm(lang, d.conceptName(part.ID, part.Content, lang))
+	wholeName := d.gram.DefiniteForm(lang, d.conceptName(whole.ID, whole.Content, lang))
+	markerStr := strings.Join(marker, " ")
+	copPos, okPos := d.gram.CopulaPerson(lang, "3sg", false)
+	if !okPos {
+		copPos = "is"
+	}
+	copNeg, okNeg := d.gram.CopulaPerson(lang, "3sg", true)
+	if !okNeg {
+		copNeg = "is not"
+	}
 	if d.propositionHolds(part, partWholeRelation, whole.ID) {
-		answer := upperFirst(d.gram.Word(frame.Lang, "yes")) + ", the " + partName +
-			" is part of the " + wholeName + "."
+		answer := upperFirst(d.gram.Word(lang, "yes")) + ", " + partName +
+			" " + copPos + " " + markerStr + " " + wholeName + "."
 		d.traceClaim(partWholeRelation, part.ID, whole.ID, answer,
 			d.polarEvidence(partWholeRelation, part.ID, whole.ID, 0))
 		return answer, true
 	}
-	return upperFirst(d.gram.Word(frame.Lang, "no")) + ", the " + partName +
-		" is not part of the " + wholeName + ".", true
+	return upperFirst(d.gram.Word(lang, "no")) + ", " + partName +
+		" " + copNeg + " " + markerStr + " " + wholeName + ".", true
 }
 
-// planPartWholeWh answers "what is part of X" by naming the parts of X: the parts
-// stored against X as their whole, rendered with the same "is part of" phrasing
-// the polar answer uses rather than the part-whole relation conjugated as a verb.
-// It reads before the generic role question, which mistakes part-of for an
-// ordinary verb ("the wood part-ofs the table") and hedges what is grounded. It
-// declines when the clause carries no "part of" marker or the whole is unknown.
+// planPartWholeWh answers "what is part of X" by naming the parts of X stored
+// against X as their whole, in any language defining surface:<lang>:part_of.
 func (d *Daemon) planPartWholeWh(frame grammar.Frame, raw string) (string, bool) {
 	if frame.Force != grammar.ForceQuestion || frame.Wh != "what" {
 		return "", false
 	}
-	tokens, _ := grammar.Tokenize(raw)
-	mark := -1
-	for i := 0; i+1 < len(tokens); i++ {
-		if tokens[i] == "part" && tokens[i+1] == "of" {
-			mark = i
-			break
-		}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
 	}
-	if mark < 0 || mark+2 >= len(tokens) {
+	marker := d.partOfMarker(lang)
+	if len(marker) == 0 {
+		return "", false
+	}
+	tokens, _ := grammar.Tokenize(raw)
+	mark := findMarkerSeq(tokens, marker)
+	if mark < 0 || mark+len(marker) >= len(tokens) {
 		return "", false
 	}
 	var whole *memory.Fragment
-	for _, t := range tokens[mark+2:] {
-		if !d.gram.IsContentWord("en", t) {
+	for _, t := range tokens[mark+len(marker):] {
+		if !d.gram.IsContentWord(lang, t) {
 			continue
 		}
-		if c := d.resolveConcept(t); c != nil && c.Category != "relation" {
+		if c := d.resolveConceptLang(t, lang); c != nil && c.Category != "relation" {
 			whole = c
 			break
 		}
@@ -233,9 +299,6 @@ func (d *Daemon) planPartWholeWh(frame grammar.Frame, raw string) (string, bool)
 		return "", false
 	}
 	d.noteFocus(whole)
-	// The parts are the agents of the part-whole propositions this whole is the
-	// patient of; gathered through the same walk a role answer uses, filtered to
-	// the part-whole relation.
 	var parts []string
 	seen := map[uint64]bool{}
 	for _, f := range d.gatherFacts(whole, "patient", partWholeRelation) {
@@ -243,20 +306,26 @@ func (d *Daemon) planPartWholeWh(frame grammar.Frame, raw string) (string, bool)
 			continue
 		}
 		seen[f.coID] = true
-		parts = append(parts, "the "+d.conceptName(f.coID, f.coGloss, frame.Lang))
+		parts = append(parts, d.gram.DefiniteForm(lang, d.conceptName(f.coID, f.coGloss, lang)))
 	}
-	wholeName := d.conceptName(whole.ID, whole.Content, frame.Lang)
+	wholeName := d.gram.DefiniteForm(lang, d.conceptName(whole.ID, whole.Content, lang))
 	if len(parts) == 0 {
-		return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
+		return d.withInvite(lang, d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,
 			Action: grammar.Term{Phrase: "know"}, Negate: true,
-			Patient: grammar.Term{Phrase: d.gram.WhSurface(frame.Lang, "what")}}, d.chem.Snapshot())), true
+			Patient: grammar.Term{Phrase: d.gram.WhSurface(lang, "what")}}, d.chem.Snapshot())), true
 	}
-	subject := grammar.JoinAnd(parts)
-	verb := "is"
-	if len(parts) > 1 {
+	subject := d.joinCoordinated(lang, parts)
+	if lang == "en" {
+		subject = grammar.JoinAnd(parts)
+	}
+	verb, ok := d.gram.CopulaPerson(lang, "3sg", false)
+	if !ok {
+		verb = "is"
+	}
+	if len(parts) > 1 && lang == "en" {
 		verb = "are"
 	}
-	return upperFirst(subject) + " " + verb + " part of the " + wholeName + ".", true
+	return upperFirst(subject) + " " + verb + " " + strings.Join(marker, " ") + " " + wholeName + ".", true
 }
 
 // locativeClause renders a spatial placement clause in any tongue, driven by

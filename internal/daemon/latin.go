@@ -7,17 +7,15 @@ import (
 	"golem/internal/memory"
 )
 
-// latinComparison reads a Latin comparison "X maior quam Y" (X is bigger than Y): the
-// comparative adjective is the raw pole surface, the noun before it the subject, and the
-// noun after "quam" the standard. The interrogative est and its enclitic, and quam
-// itself, ground in nothing and are skipped. The comparative is recognized by the graph
-// overrides (a suppletive form decomposing to a pole), not a Go map. It returns false when
-// no comparative is present.
-func (d *Daemon) latinComparison(raw string) (subj *memory.Fragment, relWord string, std *memory.Fragment, ok bool) {
+// caseComparison reads a free-order/case-driven comparison ("X maior quam Y")
+// in any case-driven language: the comparative adjective is recognized via the
+// graph overrides, the noun before it is the subject, and the noun after it is
+// the standard.
+func (d *Daemon) caseComparison(lang, raw string) (subj *memory.Fragment, relWord string, std *memory.Fragment, ok bool) {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "?")))
 	compIdx := -1
 	for i, tok := range tokens {
-		if d.isLatinComparativeWord(tok) {
+		if _, _, _, pok := d.comparativeToPole(tok, lang); pok {
 			compIdx, relWord = i, tok
 			break
 		}
@@ -26,13 +24,13 @@ func (d *Daemon) latinComparison(raw string) (subj *memory.Fragment, relWord str
 		return nil, "", nil, false
 	}
 	for i := 0; i < compIdx; i++ {
-		if c := d.resolveConcept(tokens[i]); c != nil {
+		if c := d.resolveConceptLang(tokens[i], lang); c != nil {
 			subj = c
 			break
 		}
 	}
 	for i := compIdx + 1; i < len(tokens); i++ {
-		if c := d.resolveConcept(tokens[i]); c != nil {
+		if c := d.resolveConceptLang(tokens[i], lang); c != nil {
 			std = c
 			break
 		}
@@ -40,41 +38,44 @@ func (d *Daemon) latinComparison(raw string) (subj *memory.Fragment, relWord str
 	return subj, relWord, std, subj != nil && std != nil
 }
 
-// comprehendComparisonLA stores a Latin comparison statement as a canonical ordering on
-// the shared scale, decomposing the raw Latin comparative surface into its pole the same
-// way the English and Turkish write paths do.
-func (d *Daemon) comprehendComparisonLA(raw string, momentID uint64) bool {
-	subj, relWord, std, ok := d.latinComparison(raw)
+// comprehendComparisonCase stores a case-driven comparison statement on the
+// shared scale.
+func (d *Daemon) comprehendComparisonCase(lang, raw string, momentID uint64) bool {
+	subj, relWord, std, ok := d.caseComparison(lang, raw)
 	if !ok {
 		return false
 	}
 	w := comprehendWeight * d.momentTrust(momentID)
-	return d.storeComparison(grammar.Frame{Comparative: true, Lang: "la",
+	return d.storeComparison(grammar.Frame{Comparative: true, Lang: lang,
 		Agent:   grammar.Term{Concept: subj},
 		Patient: grammar.Term{Concept: std},
 		Action:  grammar.Term{Phrase: relWord}}, momentID, w)
 }
 
-// planLatinComparison answers a Latin comparison question ("estne rosa maior quam
-// viola") by decomposing the comparative to its pole and walking the canonical orderings
-// on its scale, the same reasoning the English comparison question uses, and speaking the
-// verdict back in Latin with the original subject and standard (invariant I2).
-func (d *Daemon) planLatinComparison(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "la" || frame.Force != grammar.ForceQuestion {
+// planCaseComparison answers a comparison question in a case-driven tongue
+// ("estne rosa maior quam viola") using memory-resident than/yes/no/dontknow
+// surfaces.
+func (d *Daemon) planCaseComparison(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if !d.gram.CaseDriven(lang) || frame.Force != grammar.ForceQuestion {
 		return "", false
 	}
-	subj, relWord, std, ok := d.latinComparison(raw)
+	subj, relWord, std, ok := d.caseComparison(lang, raw)
 	if !ok {
 		return "", false
 	}
 	d.noteFocus(subj)
-	pole, scaleID, sign, pok := d.comparativeToPole(relWord, "la")
+	dontKnow := upperFirst(d.gram.Word(lang, "dontknow")) + "."
+	if dontKnow == "." {
+		dontKnow = "Nescio."
+	}
+	pole, scaleID, sign, pok := d.comparativeToPole(relWord, lang)
 	if !pok {
-		return d.withInvite("la", "Nescio."), true // no gradable pole: admit the gap (invariant I4)
+		return d.withInvite(lang, dontKnow), true
 	}
 	sf, err := d.store.FragmentsByIDs([]uint64{scaleID})
 	if err != nil || len(sf) != 1 {
-		return d.withInvite("la", "Nescio."), true
+		return d.withInvite(lang, dontKnow), true
 	}
 	_ = pole
 	if subj.ID != std.ID {
@@ -83,33 +84,22 @@ func (d *Daemon) planLatinComparison(frame grammar.Frame, raw string) (string, b
 			walkFrom, walkTo = std.ID, subj.ID
 		}
 		if d.comparesTransitively(sf[0], walkFrom, walkTo) {
-			clause := d.conceptName(subj.ID, subj.Content, "la") + " " + relWord + " quam " +
-				d.conceptName(std.ID, std.Content, "la")
-			return upperFirst(d.gram.Word("la", "yes")) + ", " + clause + ".", true
+			than := d.gram.Word(lang, "than")
+			clause := d.conceptName(subj.ID, subj.Content, lang) + " " + relWord + " " + than + " " +
+				d.conceptName(std.ID, std.Content, lang)
+			return upperFirst(d.gram.Word(lang, "yes")) + ", " + clause + ".", true
 		}
 	}
-	return upperFirst(d.gram.Word("la", "no")) + ".", true
+	return upperFirst(d.gram.Word(lang, "no")) + ".", true
 }
 
-// latinGloss speaks a concept's name in Latin, its own name when it has one and
-// its plain content otherwise, never a borrowed one. conceptName falls to the
-// vector layer for a concept with no Latin name and proposes its nearest named
-// neighbour, which for a category is one of its own members (the animal category
-// glossed "vacca"), speaking a thing as one of its members. A definition and an
-// is-a must name each concept by its own word or its content, not a guess.
-func (d *Daemon) latinGloss(c *memory.Fragment) string {
-	if d.conceptNamedIn(c.ID, "la") {
-		return d.conceptName(c.ID, c.Content, "la")
+func (d *Daemon) ownGlossIn(c *memory.Fragment, lang string) string {
+	if d.conceptNamedIn(c.ID, lang) {
+		return d.conceptName(c.ID, c.Content, lang)
 	}
 	return c.Content
 }
 
-// latinPatientForm speaks a concept in the accusative for the patient slot. The
-// third declension's accusative is no rule from the nominative (caro/carnem), so
-// a taught -em name is used whole when one exists; otherwise the nominative gloss
-// stands and the generator cases the regular declensions (-a/-us) itself, a third
-// declension noun with no taught accusative keeping its nominative as the honest
-// limit. Never a borrowed name, so a food noun is not glossed as a neighbour.
 func (d *Daemon) latinPatientForm(id uint64, gloss string) string {
 	if namers, err := d.store.LinksToRel([]uint64{id}, memory.RelNames); err == nil && len(namers) > 0 {
 		ids := make([]uint64, 0, len(namers))
@@ -124,89 +114,86 @@ func (d *Daemon) latinPatientForm(id uint64, gloss string) string {
 			}
 		}
 	}
-	return d.latinGloss(&memory.Fragment{ID: id, Content: gloss})
+	return d.ownGlossIn(&memory.Fragment{ID: id, Content: gloss}, "la")
 }
 
-// latinRoleForm speaks a concept in the case its role wears: the accusative for
-// the patient, the nominative for the agent, so a Latin clause reads and
-// round-trips whatever the noun's declension.
 func (d *Daemon) latinRoleForm(role string, id uint64, gloss string) string {
 	if role == "patient" {
 		return d.latinPatientForm(id, gloss)
 	}
-	return d.latinGloss(&memory.Fragment{ID: id, Content: gloss})
+	return d.ownGlossIn(&memory.Fragment{ID: id, Content: gloss}, "la")
 }
 
-// resolveLatinNoun resolves a Latin token to its concept, trying the nominative
-// as written and then the case stems the declensions yield, so a cased mention
-// (accusative "equum") reaches the same concept the nominative names.
-func (d *Daemon) resolveLatinNoun(tok string) *memory.Fragment {
-	if c := d.resolveConcept(tok); c != nil {
+func (d *Daemon) resolveCaseNoun(lang, tok string) *memory.Fragment {
+	if c := d.resolveConceptLang(tok, lang); c != nil {
 		return c
 	}
-	for _, base := range d.gram.CaseStems("la", tok) {
-		if c := d.resolveConcept(base); c != nil {
+	for _, base := range d.gram.CaseStems(lang, tok) {
+		if c := d.resolveConceptLang(base, lang); c != nil {
 			return c
 		}
 	}
 	return nil
 }
 
-// planLatinDefinition answers "quid est X" (what is X) with the kind X grounds
-// under, rendered as a Latin copula clause, the same grounded-kind reading the
-// English definition makes. The interrogative and copula lead; the rest is the
-// noun asked about. It admits Nescio when the noun is unknown or grounds under no
-// kind, and returns false when the clause is not a Latin what-is question, so the
-// role-question path still reads "quid <verb>".
-func (d *Daemon) planLatinDefinition(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "la" {
+// planCaseDefinition answers a "what is X" definition question in a case-driven
+// tongue (such as Latin "quid est equus") using memory-resident wh/cop/dontknow
+// surfaces.
+func (d *Daemon) planCaseDefinition(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if !d.gram.CaseDriven(lang) {
 		return "", false
 	}
 	toks := strings.Fields(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "?")))
-	if len(toks) < 3 || toks[0] != "quid" || (toks[1] != "est" && toks[1] != "sunt") {
+	copW := strings.ToLower(d.gram.Word(lang, "cop"))
+	whatW := strings.ToLower(d.gram.WhSurface(lang, "what"))
+	if len(toks) < 3 || toks[0] != whatW || (toks[1] != copW && toks[1] != "sunt") {
 		return "", false
+	}
+	dontKnow := upperFirst(d.gram.Word(lang, "dontknow")) + "."
+	if dontKnow == "." {
+		dontKnow = "Nescio."
 	}
 	var c *memory.Fragment
 	for _, t := range toks[2:] {
-		if c = d.resolveLatinNoun(t); c != nil {
+		if c = d.resolveCaseNoun(lang, t); c != nil {
 			break
 		}
 	}
 	if c == nil {
-		return d.withInvite("la", "Nescio."), true
+		return d.withInvite(lang, dontKnow), true
 	}
 	d.noteFocus(c)
-	if cat := d.groundedKindIn(c.ID, "la"); cat != nil {
-		return upperFirst(d.latinGloss(c)) + " est " + d.latinGloss(cat) + ".", true
+	if cat := d.groundedKindIn(c.ID, lang); cat != nil {
+		return upperFirst(d.ownGlossIn(c, lang)) + " " + copW + " " + d.ownGlossIn(cat, lang) + ".", true
 	}
-	return d.withInvite("la", "Nescio."), true
+	return d.withInvite(lang, dontKnow), true
 }
 
-// planLatinIsA answers "estne X Y" (is X a Y) as a membership check, the Latin
-// counterpart of the English is-a question. It is distinct from the comparison
-// "estne X maior quam Y", so a comparative or a quam declines it and leaves the
-// comparison path to answer. Grounded or told membership answers Ita; anything
-// else Minime. It returns false when the clause is not a two-noun copular
-// question.
-func (d *Daemon) planLatinIsA(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "la" {
+// planCaseIsA answers a copular membership question in a case-driven tongue
+// (such as Latin "estne equus animal") using PolarStrip and memory-resident
+// cop/than/yes/no surfaces.
+func (d *Daemon) planCaseIsA(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if !d.gram.CaseDriven(lang) {
 		return "", false
 	}
-	toks := strings.Fields(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "?")))
-	// The interrogative enclitic -ne on the copula is the question marker ("estne
-	// X Y", is X a Y); a bare "est" is a statement that teaches, left to the
-	// comprehension path, so only the enclitic form is answered here. The frame
-	// parser does not always read the enclitic as question force, so the marker is
-	// read from the word rather than frame.Force.
-	if len(toks) < 3 || toks[0] != "estne" {
+	clause, _, ok := d.polarClause(lang, raw)
+	if !ok {
 		return "", false
 	}
+	toks := strings.Fields(strings.ToLower(strings.TrimSpace(clause)))
+	copW := strings.ToLower(d.gram.Word(lang, "cop"))
+	if len(toks) < 3 || toks[0] != copW {
+		return "", false
+	}
+	thanW := strings.ToLower(d.gram.Word(lang, "than"))
 	var nouns []*memory.Fragment
 	for _, t := range toks[1:] {
-		if t == "quam" || d.isLatinComparativeWord(t) {
-			return "", false // a comparison, not a membership; leave it to planLatinComparison
+		if (thanW != "" && t == thanW) || d.isLatinComparativeWord(t) {
+			return "", false
 		}
-		if c := d.resolveLatinNoun(t); c != nil {
+		if c := d.resolveCaseNoun(lang, t); c != nil {
 			nouns = append(nouns, c)
 		}
 	}
@@ -216,12 +203,20 @@ func (d *Daemon) planLatinIsA(frame grammar.Frame, raw string) (string, bool) {
 	member, cat := nouns[0], nouns[1]
 	yes := member.ID == cat.ID || d.isA(member.ID, cat.ID) || d.toldIsA(member.ID, cat.ID)
 	d.noteFocus(member)
-	memberName := d.latinGloss(member)
-	catName := d.latinGloss(cat)
-	if yes {
-		return upperFirst(d.gram.Word("la", "yes")) + ", " + memberName + " est " + catName + ".", true
+	memberName := d.ownGlossIn(member, lang)
+	catName := d.ownGlossIn(cat, lang)
+	copPos, okPos := d.gram.CopulaPerson(lang, "3sg", false)
+	if !okPos {
+		copPos = copW
 	}
-	return upperFirst(d.gram.Word("la", "no")) + ", " + memberName + " non est " + catName + ".", true
+	copNeg, okNeg := d.gram.CopulaPerson(lang, "3sg", true)
+	if !okNeg {
+		copNeg = d.gram.Word(lang, "not") + " " + copW
+	}
+	if yes {
+		return upperFirst(d.gram.Word(lang, "yes")) + ", " + memberName + " " + copPos + " " + catName + ".", true
+	}
+	return upperFirst(d.gram.Word(lang, "no")) + ", " + memberName + " " + copNeg + " " + catName + ".", true
 }
 
 // planLatinWhere answers "ubi est X" (where is X) by reading the figure's place from

@@ -1057,20 +1057,9 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
-	// "Do you know X": a reflexive question about what GOLEM has grounded, recognized off the
-	// frame the know verb marks as an epistemic move. It runs before the polar and command
-	// paths so the "do"-opened clause is read as a question rather than mis-handled as a
-	// command.
+	// Reflexive know-questions in any tongue ("do you know X", "X biliyor musun",
+	// "scisne X", "¿conoces X?") route through the unified memory-driven handler.
 	if ans, ok := d.planEpistemic(frame, raw); ok {
-		return ans, nil
-	}
-	// The same reflexive know-question in the other tongues: Turkish "X biliyor musun", Latin
-	// "scisne X", recognized off the same frame the know verb marks, each routed to the shared
-	// grounding check.
-	if ans, ok := d.planEpistemicTR(frame, raw); ok {
-		return ans, nil
-	}
-	if ans, ok := d.planEpistemicLA(frame, raw); ok {
 		return ans, nil
 	}
 
@@ -1161,20 +1150,15 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	if ans, ok := d.planComparative(frame); ok {
 		return ans, nil
 	}
-	// The Latin comparison carries its comparative in a word the English-or-Turkish
-	// frame parser does not read, so it is settled from the raw clause before the
-	// polar path strips its enclitic and reads it as a yes/no.
-	if ans, ok := d.planLatinComparison(frame, raw); ok {
+	// Case-driven comparison, definition, and membership questions (such as Latin
+	// "estne rosa maior quam viola", "quid est equus", "estne equus animal").
+	if ans, ok := d.planCaseComparison(frame, raw); ok {
 		return ans, nil
 	}
-	// A Latin what-is or is-a is a copular question the frame parser reads as a bare
-	// yes/no; both are settled from the raw clause before the polar path, the way the
-	// Latin comparison is, so "quid est equus" defines and "estne equus animal" checks
-	// membership rather than falling through to a gap.
-	if ans, ok := d.planLatinDefinition(frame, raw); ok {
+	if ans, ok := d.planCaseDefinition(frame, raw); ok {
 		return ans, nil
 	}
-	if ans, ok := d.planLatinIsA(frame, raw); ok {
+	if ans, ok := d.planCaseIsA(frame, raw); ok {
 		return ans, nil
 	}
 

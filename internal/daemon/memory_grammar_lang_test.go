@@ -47,10 +47,12 @@ fw:es:porque	porque	es	fn:cause
 fw:es:sobre	sobre	es	fn:locative
 fw:es:en	en	es	fn:locative
 fw:es:bajo	bajo	es	fn:locative
+fw:es:conoces	conoces	es	speech:know
 prep:es:on	sobre	es
 prep:es:in	en	es
 prep:es:under	bajo	es
 poss:es:tener	tener	es
+poss:es:tiene	tiene	es
 cop:es:1sg	soy	es
 cop:es:1sg.neg	no soy	es
 cop:es:2sg	eres	es
@@ -89,6 +91,13 @@ surface:es:dontknow	no sé eso todavía	es
 surface:es:if	si	es
 surface:es:then	luego	es
 surface:es:because	porque	es
+surface:es:part_of	parte de	es
+surface:es:know_yes	Sí, conozco {obj}.	es
+surface:es:know_no	No, no conozco {obj}.	es
+surface:es:suppose_leads	supongamos que	es
+surface:es:suppose_ack	Supongamos que {clause}.	es
+surface:es:release_phrases	olvídalo	es
+surface:es:ack_release	De acuerdo.	es
 `
 
 const germanLanguagePackTSV = `
@@ -126,6 +135,7 @@ prep:de:on	auf	de
 prep:de:in	in	de
 prep:de:under	unter	de
 poss:de:haben	haben	de
+poss:de:hat	hat	de
 cop:de:1sg	bin	de
 cop:de:1sg.neg	bin nicht	de
 cop:de:2sg	bist	de
@@ -138,6 +148,7 @@ infl:de:indef:90	rule|90|prefix||ein 	de
 infl:de:plural:90	rule|90|suffix||e	de
 infl:de:past:10	rule|10|suffix|en|te|cond=en	de
 infl:de:pres.3sg:10	rule|10|suffix|en|t|cond=en	de
+irreg:de:pres.3sg:haben	hat	de
 infl:de:comp:90	rule|90|suffix||er	de
 irreg:de:comp:groß	größer	de
 pat:de:locative:prep	{figure} {cop} {prep:loc} {ground}	de
@@ -350,7 +361,69 @@ func TestFourthAndFifthLanguagesEndToEndFromMemory(t *testing.T) {
 		t.Fatalf("Spanish compound conditional failed to parse: %+v", compF)
 	}
 
-	// 11. Survive 30 nights of consolidated sleep intact.
+	// 11. Ostensive vision-percept naming in Spanish (no manual mintWordNode):
+	// observe a visual percept 4 times while naming it "zorro" in Spanish, then
+	// sleep and verify "zorro" resolves to that visual percept.
+	d.cfg.OstensiveCoreEnabled = true
+	d.cfg.OstensiveNamingEnabled = true
+	s.SpareOstension = true
+	for i := 0; i < 4; i++ {
+		d.handle(wire.Request{Cmd: "observe", Channel: "vision", Content: "a fluffy orange fox", Force: true}, nil)
+		d.handle(wire.Request{Cmd: "tell", Lang: "es", Content: "zorro"}, nil)
+	}
+	d.sleepCycle()
+	d.sleepCycle()
+	foxConcept, _ := s.ConceptByTemplate("a fluffy orange fox")
+	if foxConcept == nil {
+		t.Fatal("expected visual percept concept 'a fluffy orange fox' to form")
+	}
+	if resolved := d.resolveConceptLang("zorro", "es"); resolved == nil || resolved.ID != foxConcept.ID {
+		t.Fatalf("ostensive Spanish naming failed: 'zorro' resolved to %+v, want fox #%d", resolved, foxConcept.ID)
+	}
+
+	// 12. Live possession in Spanish ("el perro tiene el hueso") and German ("der hund hat der knochen")
+	// marks the relation possessive and unifies onto the shared concept graph.
+	bone := groundNoun(t, d, "bone")
+	nameIn("es", "hueso", bone.ID)
+	nameIn("de", "knochen", bone.ID)
+	say(t, d, "el perro tiene el hueso")
+	if !d.factIsPossessive("tiene") {
+		t.Fatal("Spanish possession verb 'tiene' should mark its relation possessive")
+	}
+	say(t, d, "der hund hat der knochen")
+	if !d.factIsPossessive("haben") {
+		t.Fatal("German possession verb 'haben' (from irregular 'hat') should mark its relation possessive")
+	}
+
+	// 13. Part-whole, epistemic know, and suppose/release in Spanish purely from memory surfaces.
+	wing := groundNoun(t, d, "wing")
+	bird := groundNoun(t, d, "bird")
+	nameIn("es", "ala", wing.ID)
+	nameIn("es", "pájaro", bird.ID)
+	say(t, d, "el ala es parte de el pájaro")
+	esPart := say(t, d, "¿es el ala parte de el pájaro?").Say
+	if !strings.HasPrefix(strings.ToLower(esPart), "sí,") {
+		t.Fatalf("Spanish part-whole polar question failed: %q", esPart)
+	}
+	enPart := say(t, d, "is the wing part of the bird?").Say
+	if !strings.HasPrefix(strings.ToLower(enPart), "yes,") {
+		t.Fatalf("Cross-tongue English part-whole after Spanish telling failed: %q", enPart)
+	}
+
+	esKnow := say(t, d, "¿conoces el perro?").Say
+	if esKnow != "Sí, conozco el perro." {
+		t.Fatalf("Spanish epistemic know failed: got %q", esKnow)
+	}
+	esSupp := say(t, d, "supongamos que el perro persiguió el gato").Say
+	if !strings.HasPrefix(esSupp, "Supongamos que ") {
+		t.Fatalf("Spanish suppose ack failed: %q", esSupp)
+	}
+	esRel := say(t, d, "olvídalo").Say
+	if esRel != "De acuerdo." {
+		t.Fatalf("Spanish release ack failed: %q", esRel)
+	}
+
+	// 14. Survive 30 nights of consolidated sleep intact.
 	for i := 0; i < 30; i++ {
 		d.sleepCycle()
 	}

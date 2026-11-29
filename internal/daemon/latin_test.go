@@ -307,8 +307,8 @@ func TestLatinIsADeclinesComparison(t *testing.T) {
 	d, _ := testDaemon(t)
 	latinMember(t, d, "a golden horse", "equus", "animal", "animal")
 	groundLatinPair(t, d, "a spotted cow", "cow", "vacca")
-	if _, ok := d.planLatinIsA(grammar.Frame{Lang: "la", Force: grammar.ForceQuestion}, "estne equus maior quam vacca"); ok {
-		t.Fatal("the is-a path must decline a comparison, leaving it to planLatinComparison")
+	if _, ok := d.planCaseIsA(grammar.Frame{Lang: "la", Force: grammar.ForceQuestion}, "estne equus maior quam vacca"); ok {
+		t.Fatal("the is-a path must decline a comparison, leaving it to planCaseComparison")
 	}
 }
 

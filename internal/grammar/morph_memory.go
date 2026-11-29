@@ -472,22 +472,22 @@ func applyMorphRule(r MorphRule, pr *LangProfile, base string) (string, bool) {
 		if !has {
 			return "", false
 		}
-		before, after, _ := strings.Cut(r.Add, "~")
+		add := r.Add
 		if r.VoiceAssim && pr.endsVoiceless(stem) {
-			cr := []rune(before)
-			if len(cr) > 0 {
+			cr := []rune(add)
+			if len(cr) > 0 && cr[0] != '~' {
 				cr[0] = pr.devoiceRune(cr[0])
-				before = string(cr)
+				add = string(cr)
 			}
 		}
-		if r.SoftenStop && before == "" {
+		if r.SoftenStop && strings.HasPrefix(add, "~") {
 			stem = pr.softenFinal(stem)
 		}
 		kind := "high"
 		if r.Kind == "harm_low" {
 			kind = "low"
 		}
-		return stem + before + string(harmonyVowel(kind, f)) + after, true
+		return stem + strings.ReplaceAll(add, "~", string(harmonyVowel(kind, f))), true
 	}
 	return "", false
 }
@@ -547,22 +547,23 @@ func invertMorphRule(r MorphRule, pr *LangProfile, surface string) []string {
 			}
 		}
 	case "harm_high", "harm_low":
-		before, after, _ := strings.Cut(r.Add, "~")
 		vowels := []rune{'ı', 'i', 'u', 'ü'}
 		if r.Kind == "harm_low" {
 			vowels = []rune{'a', 'e'}
 		}
-		befores := []string{before}
-		if r.VoiceAssim && len([]rune(before)) > 0 {
-			br := []rune(before)
-			if dv := pr.devoiceRune(br[0]); dv != br[0] {
-				br[0] = dv
-				befores = append(befores, string(br))
+		adds := []string{r.Add}
+		if r.VoiceAssim && len([]rune(r.Add)) > 0 {
+			ar := []rune(r.Add)
+			if ar[0] != '~' {
+				if dv := pr.devoiceRune(ar[0]); dv != ar[0] {
+					ar[0] = dv
+					adds = append(adds, string(ar))
+				}
 			}
 		}
-		for _, bf := range befores {
+		for _, ad := range adds {
 			for _, v := range vowels {
-				suf := bf + string(v) + after
+				suf := strings.ReplaceAll(ad, "~", string(v))
 				if strings.HasSuffix(surface, suf) && len([]rune(surface)) > len([]rune(suf))+1 {
 					sr := []rune(surface)
 					addVerified(string(sr[:len(sr)-len([]rune(suf))]))

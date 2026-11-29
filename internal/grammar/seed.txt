@@ -687,3 +687,30 @@ surface:la:state_curious	Curiosus et attentus sum	la
 surface:la:state_calm	Tranquillus sum	la
 surface:la:state_alert	Vigil sum	la
 surface:la:state_other	Quomodo sentias nescio	la
+infl:tr:nom_fact:10	rule|10|harm_high||d~ğ~n~|assim=1	tr
+surface:en:know_yes	Yes, I know {obj}.	en
+surface:en:know_no	No, I do not know {obj}.	en
+surface:en:know_prop_yes	Yes, I know that {clause}.	en
+surface:en:know_prop_no	No, I do not know that {clause}.	en
+surface:en:know_what	Know what?	en
+surface:en:know_other	I cannot tell what you know.	en
+surface:en:comp_that	that	en
+surface:en:suppose_leads	suppose that,suppose,imagine that,imagine,what if	en
+surface:en:suppose_ack	Supposing {clause}.	en
+surface:en:continue_phrases	go on,tell me more,what else,anything else,what else about it,and what else	en
+surface:en:release_phrases	never mind,nevermind,never mind that	en
+surface:tr:know_yes	Evet, {obj} biliyorum.	tr
+surface:tr:know_no	Hayır, {obj} bilmiyorum.	tr
+surface:tr:know_prop_yes	Evet, {clause} biliyorum.	tr
+surface:tr:know_prop_no	Hayır, {clause} bilmiyorum.	tr
+surface:tr:know_what	Neyi?	tr
+surface:tr:suppose_leads	diyelim ki,varsayalım ki	tr
+surface:tr:suppose_ack	{Clause} diyelim.	tr
+surface:tr:continue_phrases	başka,devam et,başka ne	tr
+surface:tr:release_phrases	boş ver,neyse	tr
+surface:la:know_yes	Ita, {obj} scio.	la
+surface:la:know_no	Minime, {obj} nescio.	la
+surface:la:know_prop_yes	Ita, scio quod {clause}.	la
+surface:la:know_prop_no	Minime, nescio quod {clause}.	la
+surface:la:comp_that	quod	la
+surface:la:dontknow	Nescio	la

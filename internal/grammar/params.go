@@ -635,6 +635,12 @@ func (p *Params) caseDriven(lang string) bool {
 	return p.caseLangs[lang]
 }
 
+// CaseDriven reports whether a language assigns thematic roles by case rather
+// than by position (order:<lang> == "free").
+func (p *Params) CaseDriven(lang string) bool {
+	return p.get().caseLangs[lang]
+}
+
 // caseEnding returns the seeded ending a language marks a case with ("m" for the
 // Latin first-declension accusative), empty when the case is unmarked (nominative)
 // or unseeded.

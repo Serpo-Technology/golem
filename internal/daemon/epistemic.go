@@ -8,46 +8,195 @@ import (
 	"golem/internal/memory"
 )
 
-// planEpistemic answers a reflexive question about what GOLEM itself knows, recognized off
-// the frame rather than a token pattern: the know verb is a closed-class speech move, so the
-// clause carries frame.Speech == "know"; the participant subject (you, resolved to GOLEM)
-// names whose knowledge is asked; and a polar force with no wh word sets it apart from the
-// open "what do you know" summary and the "what do you know about X" describe, the wh forms
-// the dispatch routes to first. GOLEM knows a thing it has grounded in experience, so a grounded
-// thing answers yes and an ungrounded one no. Read with "I", the question asks about the
-// speaker, whose knowledge GOLEM cannot see.
+// planEpistemic answers a reflexive question about what GOLEM itself knows in
+// any language, driven by memory-resident speech:know verbs, polar/enclitic
+// markers, factual nominalization rules (infl:<lang>:nom_fact), and
+// surface:<lang>:know_* templates.
 func (d *Daemon) planEpistemic(frame grammar.Frame, raw string) (string, bool) {
 	if frame.Speech != "know" || frame.Wh != "" {
 		return "", false
 	}
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	pr := d.gram.Profile(lang)
+	tokens, _ := grammar.Tokenize(raw)
+	if len(tokens) < 2 {
+		return "", false
+	}
+
+	// 1. Particle-question verb-final tongues (e.g. Turkish "kediyi biliyor musun"):
+	// trailing fused 2sg polar particle + know verb, object precedes the verb.
+	if pr.PolarQ == "particle" && d.gram.VerbFinal(lang) {
+		if len(tokens) < 3 || !d.gram.IsPolarParticle(lang, tokens[len(tokens)-1]) {
+			return "", false
+		}
+		// Decline 1st-person fused particles (e.g. "biliyor muyum" asks about the speaker).
+		if clause, _, ok := d.polarClause(lang, raw); ok {
+			if ct, _ := grammar.Tokenize(clause); len(ct) > 0 && d.deicticParticipant(ct[0]) == d.userID {
+				return "", false
+			}
+		}
+		obj := tokens[:len(tokens)-2]
+		if len(obj) == 0 {
+			if w := d.gram.Word(lang, "know_what"); w != "" {
+				return w, true
+			}
+			return "Know what?", true
+		}
+		if line, ok := d.knowsNominalProposition(lang, obj); ok {
+			return line, true
+		}
+		phrase := strings.Join(obj, " ")
+		known := d.knowsThingInLang(lang, phrase)
+		return d.formatKnowReply(lang, phrase, known), true
+	}
+
+	// 2. Enclitic-question tongues (e.g. Latin "scisne lupum", "scisne quod ..."):
+	if pr.PolarQ == "enclitic" {
+		if _, _, ok := d.polarClause(lang, raw); !ok {
+			return "", false
+		}
+		rest := tokens[1:]
+		compThat := strings.ToLower(strings.TrimSpace(d.gram.Word(lang, "comp_that")))
+		if compThat != "" && len(rest) >= 4 && rest[0] == compThat {
+			if line, ok := d.knowsPropositionInLang(lang, strings.Join(rest[1:], " ")); ok {
+				return line, true
+			}
+		}
+		obj := strings.Join(rest, " ")
+		known := d.knowsThingInLang(lang, obj)
+		return d.formatKnowReply(lang, obj, known), true
+	}
+
+	// 3. Intonation / pro-drop SVO tongues (e.g. Spanish "¿conoces el perro?"):
+	if pr.PolarQ == "intonation" {
+		if frame.Force != grammar.ForceQuestion {
+			return "", false
+		}
+		obj := epistemicObjectAfterKnow(d.gram, lang, tokens)
+		if obj == "" {
+			if w := d.gram.Word(lang, "know_what"); w != "" {
+				return w, true
+			}
+			return "Know what?", true
+		}
+		compThat := strings.ToLower(strings.TrimSpace(d.gram.Word(lang, "comp_that")))
+		if compThat != "" {
+			if sub, has := strings.CutPrefix(obj, compThat+" "); has {
+				if line, ok := d.knowsPropositionInLang(lang, sub); ok {
+					return line, true
+				}
+			}
+		}
+		known := d.knowsThingInLang(lang, obj)
+		return d.formatKnowReply(lang, obj, known), true
+	}
+
+	// 4. Inversion / do-support tongues (e.g. English "do you know X", German "kennst du X"):
 	subject := frame.Agent.Concept
 	if subject == nil || !d.isParticipant(subject.ID) {
 		return "", false
 	}
 	if subject.ID != d.selfID {
+		if w := d.gram.Word(lang, "know_other"); w != "" {
+			return w, true
+		}
 		return "I cannot tell what you know.", true
 	}
 	thing := epistemicComplement(raw)
+	if lang != "en" {
+		if obj := epistemicObjectAfterKnow(d.gram, lang, tokens); obj != "" {
+			thing = obj
+		}
+	}
 	if thing == "" {
+		if w := d.gram.Word(lang, "know_what"); w != "" {
+			return w, true
+		}
 		return "Know what?", true
 	}
-	// A proposition as the object of know ("do you know that the dog chased the cat") asks
-	// whether GOLEM holds that fact, not whether it knows an incidental noun in it. The
-	// optional "that" is dropped; a clause that is not a full proposition falls through to the
-	// concept check below.
-	if line, ok := d.knowsProposition(strings.TrimPrefix(thing, "that ")); ok {
+	compThat := strings.ToLower(strings.TrimSpace(d.gram.Word(lang, "comp_that")))
+	propClause := thing
+	if compThat != "" {
+		propClause = strings.TrimPrefix(propClause, compThat+" ")
+	}
+	if line, ok := d.knowsPropositionInLang(lang, propClause); ok {
 		return line, true
 	}
-	if d.knowsThing(thing) {
-		return "Yes, I know " + thing + ".", true
+	known := d.knowsThingInLang(lang, thing)
+	return d.formatKnowReply(lang, thing, known), true
+}
+
+func epistemicObjectAfterKnow(p *grammar.Params, lang string, tokens []string) string {
+	// Skip leading know verb and any subject pronoun right after it.
+	start := 0
+	for i, tok := range tokens {
+		if p.WordClass(lang, tok) == "speech" {
+			start = i + 1
+			break
+		}
 	}
-	return "No, I do not know " + thing + ".", true
+	for start < len(tokens) && p.WordClass(lang, tokens[start]) == "deixis" {
+		start++
+	}
+	if start >= len(tokens) {
+		return ""
+	}
+	return strings.Join(tokens[start:], " ")
+}
+
+func (d *Daemon) formatKnowReply(lang, obj string, known bool) string {
+	key := "know_no"
+	if known {
+		key = "know_yes"
+	}
+	if tpl := d.gram.Word(lang, key); tpl != "" {
+		return strings.ReplaceAll(tpl, "{obj}", obj)
+	}
+	if known {
+		return "Yes, I know " + obj + "."
+	}
+	return "No, I do not know " + obj + "."
+}
+
+func (d *Daemon) formatKnowPropReply(lang, clause string, known bool) string {
+	key := "know_prop_no"
+	if known {
+		key = "know_prop_yes"
+	}
+	if tpl := d.gram.Word(lang, key); tpl != "" {
+		return strings.ReplaceAll(tpl, "{clause}", clause)
+	}
+	if known {
+		return "Yes, I know that " + clause + "."
+	}
+	return "No, I do not know that " + clause + "."
+}
+
+func (d *Daemon) knowsThingInLang(lang, phrase string) bool {
+	if d.knowsThing(phrase) {
+		return true
+	}
+	for _, base := range d.gram.CaseStems(lang, phrase) {
+		if d.knowsThing(base) {
+			return true
+		}
+	}
+	// Strip leading determiner for languages whose objects carry articles ("el perro").
+	if toks, _ := grammar.Tokenize(phrase); len(toks) > 1 && d.gram.WordClass(lang, toks[0]) == "det" {
+		bare := strings.Join(toks[1:], " ")
+		if d.knowsThing(bare) {
+			return true
+		}
+	}
+	return false
 }
 
 // epistemicComplement reads the object of a "do you know" question: the text after the
 // auxiliary, the participant subject, and the know verb, the way polarClause strips a polar
-// question's marker down to its bare clause. The frame has already recognized the move from
-// the know verb; this reads its complement for re-comprehension.
+// question's marker down to its bare clause.
 func epistemicComplement(raw string) string {
 	tokens := strings.Fields(strings.ToLower(strings.Trim(raw, " ?.!")))
 	if len(tokens) < 4 {
@@ -59,11 +208,7 @@ func epistemicComplement(raw string) string {
 // knowsThing reports whether GOLEM knows the thing a phrase names, in either of the
 // two ways a thing comes to be known. By acquaintance: the concept has a positive
 // grounding tally, a thing GOLEM has perceived. By description: the concept fills a
-// role in a told proposition, a thing GOLEM was told a fact about. An abstract word
-// like "llm" can never be perceived, so it is known the second way alone, yet it is
-// known, the same facts "what do you know about X" reports back. It is the shared bar
-// behind "do you know X" in every tongue, so each surface phrases the verdict its own
-// way.
+// role in a told proposition, a thing GOLEM was told a fact about.
 func (d *Daemon) knowsThing(phrase string) bool {
 	c := d.resolveConcept(phrase)
 	if c == nil {
@@ -77,8 +222,7 @@ func (d *Daemon) knowsThing(phrase string) bool {
 
 // participatesInProposition reports whether the concept stands as the agent or
 // patient of a grounded proposition, the edge a told fact lays and consolidation
-// spares from the groundless-concept sweep. This is knowledge by description: even a
-// concept that names no percept is known once a fact has been told of it.
+// spares from the groundless-concept sweep.
 func (d *Daemon) participatesInProposition(id uint64) bool {
 	for _, role := range []string{memory.RelAgent, memory.RelPatient} {
 		if edges, err := d.store.LinksToRel([]uint64{id}, role); err == nil && len(edges) > 0 {
@@ -88,181 +232,64 @@ func (d *Daemon) participatesInProposition(id uint64) bool {
 	return false
 }
 
-// trKnowParticle is the second-person question particle that fuses onto the aorist or
-// progressive of bilmek ("biliyor musun", "bilir misin"). It marks the reflexive question and
-// asks of GOLEM; the first person ("biliyor muyum") asks of the speaker and is left out, as
-// "do I know" is. The know verb itself is recognized as a speech move off the frame, not a
-// list here.
-var trKnowParticle = map[string]bool{"musun": true, "müsün": true, "mısın": true, "misin": true}
-
-// planEpistemicTR answers the Turkish "X biliyor musun" the way planEpistemic answers the
-// English "do you know X". The know verb is a closed-class speech move, so the clause carries
-// frame.Speech == "know"; the second-person particle marks it a question. A thing GOLEM has
-// grounded it knows, named back with the accusative the question carried, otherwise it does
-// not.
-func (d *Daemon) planEpistemicTR(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "tr" || frame.Speech != "know" {
-		return "", false
-	}
-	tokens := strings.Fields(strings.ToLower(strings.Trim(raw, " ?.!")))
-	if len(tokens) < 3 || !trKnowParticle[tokens[len(tokens)-1]] {
-		return "", false
-	}
-	obj := tokens[:len(tokens)-2]
-	if len(obj) == 0 {
-		return "Neyi?", true
-	}
-	// A factual nominalization as the object ("köpeğin kediyi kovaladığını") asks
-	// whether GOLEM holds that proposition, not whether it knows a noun in it.
-	if line, ok := d.knowsPropositionTR(obj); ok {
-		return line, true
-	}
-	// The object wears the accusative ("kediyi"); resolve it to the base concept
-	// through the case stems the Turkish morphology yields before grounding it.
-	phrase := strings.Join(obj, " ")
-	known := false
-	for _, base := range d.gram.CaseStems("tr", phrase) {
-		if d.knowsThing(base) {
-			known = true
-			break
-		}
-	}
-	if known {
-		return "Evet, " + phrase + " biliyorum.", true
-	}
-	return "Hayır, " + phrase + " bilmiyorum.", true
-}
-
-// trNominalVerb recovers a verb stem from a Turkish factual nominalization
-// ("kovaladığını" -> "kovala"): the -DIK nominalizer with a third-person possessive
-// and the accusative fused on, across vowel harmony and the voiced/voiceless start.
-// The nominalization is past-factual, the only embedded tense GOLEM is asked about.
-func trNominalVerb(w string) (string, bool) {
-	for _, suf := range []string{"dığını", "diğini", "duğunu", "düğünü", "tığını", "tiğini", "tuğunu", "tüğünü"} {
-		if strings.HasSuffix(w, suf) && len([]rune(w)) > len([]rune(suf))+1 {
-			return strings.TrimSuffix(w, suf), true
-		}
-	}
-	return "", false
-}
-
-// knowsPropositionTR answers the Turkish "<subject> <object> <nominalized verb>
-// biliyor musun": the genitive subject, accusative object, and -DIK verb name a
-// proposition, settled against the graph the way the English "that" clause is, and
-// the nominalization is echoed back. It returns false when the object is not such a
-// clause, leaving it to be read as a plain concept.
-func (d *Daemon) knowsPropositionTR(tokens []string) (string, bool) {
+// knowsNominalProposition answers a nominalized factual proposition object
+// (such as Turkish "<subject-GEN> <object-ACC> <verb-nom_fact> biliyor musun")
+// using memory-resident infl:<lang>:nom_fact analysis.
+func (d *Daemon) knowsNominalProposition(lang string, tokens []string) (string, bool) {
 	if len(tokens) < 3 {
 		return "", false
 	}
-	stem, ok := trNominalVerb(tokens[len(tokens)-1])
-	if !ok {
+	stems := d.gram.AnalyzeFeature(lang, "nom_fact", tokens[len(tokens)-1])
+	if len(stems) == 0 {
 		return "", false
 	}
-	rel := d.resolveRelation(stem)
+	var rel *memory.Fragment
+	for _, stem := range stems {
+		if r := d.resolveRelation(stem); r != nil {
+			rel = r
+			break
+		}
+	}
 	if rel == nil {
 		return "", false
 	}
-	subject := d.resolveGenitiveTR(tokens[0])
-	patient := d.resolveAccusativeTR(strings.Join(tokens[1:len(tokens)-1], " "))
+	subject := d.resolveCasedIn(lang, "gen", tokens[0])
+	patient := d.resolveCasedIn(lang, "acc", strings.Join(tokens[1:len(tokens)-1], " "))
 	if subject == nil || patient == nil {
 		return "", false
 	}
 	echo := strings.Join(tokens, " ")
-	if belief, _, _, _ := d.assessProposition(subject, rel.Content, patient); belief == beliefObserved {
-		return "Evet, " + echo + " biliyorum.", true
-	}
-	return "Hayır, " + echo + " bilmiyorum.", true
+	belief, _, _, _ := d.assessProposition(subject, rel.Content, patient)
+	return d.formatKnowPropReply(lang, echo, belief == beliefObserved), true
 }
 
-// resolveGenitiveTR resolves a genitive-cased Turkish subject to its concept,
-// trying the stems the genitive yields ("köpeğin" -> "köpek").
-func (d *Daemon) resolveGenitiveTR(w string) *memory.Fragment {
-	if cands, ok := d.gram.GenitiveGround("tr", w); ok {
-		for _, c := range cands {
-			if r := d.resolveConcept(c); r != nil {
-				return r
+func (d *Daemon) resolveCasedIn(lang, feat, phrase string) *memory.Fragment {
+	if feat == "gen" {
+		if cands, ok := d.gram.GenitiveGround(lang, phrase); ok {
+			for _, c := range cands {
+				if r := d.resolveConceptLang(c, lang); r != nil {
+					return r
+				}
 			}
 		}
 	}
-	return d.resolveConcept(w)
-}
-
-// resolveAccusativeTR resolves an accusative-cased Turkish object to its concept,
-// trying the case stems ("kediyi" -> "kedi").
-func (d *Daemon) resolveAccusativeTR(phrase string) *memory.Fragment {
-	for _, base := range d.gram.CaseStems("tr", phrase) {
-		if r := d.resolveConcept(base); r != nil {
+	for _, base := range d.gram.AnalyzeFeature(lang, feat, phrase) {
+		if r := d.resolveConceptLang(base, lang); r != nil {
 			return r
 		}
 	}
-	return d.resolveConcept(phrase)
-}
-
-// planEpistemicLA answers the Latin "scisne X". The know verb is a closed-class speech move,
-// so the clause carries frame.Speech == "know"; the enclitic -ne on the fronted second-person
-// scis (you know) marks the question. It is settled against the same grounding the other
-// tongues read.
-func (d *Daemon) planEpistemicLA(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Lang != "la" || frame.Speech != "know" {
-		return "", false
-	}
-	tokens := strings.Fields(strings.ToLower(strings.Trim(raw, " ?.!")))
-	if len(tokens) < 2 || !strings.HasSuffix(tokens[0], "ne") {
-		return "", false
-	}
-	// "scisne quod <clause>": a proposition as the object of know, the clause read
-	// by the same case-driven comprehension a Latin statement is.
-	if rest := tokens[1:]; len(rest) >= 4 && rest[0] == "quod" {
-		if line, ok := d.knowsPropositionLA(strings.Join(rest[1:], " ")); ok {
-			return line, true
+	for _, base := range d.gram.CaseStems(lang, phrase) {
+		if r := d.resolveConceptLang(base, lang); r != nil {
+			return r
 		}
 	}
-	obj := strings.Join(tokens[1:], " ")
-	// The object of scio is accusative ("scisne lupum"); reduce it to the nominative through
-	// the case stems of the first two declensions before grounding it.
-	known := false
-	for _, base := range d.gram.CaseStems("la", obj) {
-		if d.knowsThing(base) {
-			known = true
-			break
-		}
-	}
-	if known {
-		return "Ita, " + obj + " scio.", true
-	}
-	return "Minime, " + obj + " nescio.", true
+	return d.resolveConceptLang(phrase, lang)
 }
 
-// knowsPropositionLA answers the Latin "scisne quod <clause>": the clause is
-// comprehended by case the way a Latin statement is, and GOLEM knows the fact when
-// the graph holds it (beliefObserved), not when it merely guesses. It returns false
-// when the clause is not a full proposition over a known relation.
-func (d *Daemon) knowsPropositionLA(clause string) (string, bool) {
-	m, ok := d.gram.Comprehend("la", clause, d.resolveConcept, nil)
-	if !ok {
-		return "", false
-	}
-	agent, patient := m.Roles["agent"], m.Roles["patient"]
-	rel := d.resolveRelation(m.Relation.Phrase)
-	if agent.Concept == nil || patient.Concept == nil || rel == nil {
-		return "", false
-	}
-	if belief, _, _, _ := d.assessProposition(agent.Concept, rel.Content, patient.Concept); belief == beliefObserved {
-		return "Ita, scio quod " + clause + ".", true
-	}
-	return "Minime, nescio quod " + clause + ".", true
-}
-
-// knowsProposition answers whether GOLEM holds a proposition named as the object
-// of know. The clause is comprehended with word order authoritative, the way a
-// polar question and a supposition read theirs, so the roles are the ones asked.
-// GOLEM knows the fact when the graph holds it outright or deduces it soundly
-// (beliefObserved); a mere resemblance guess is not knowing. It returns false when
-// the clause is not a full proposition over a known relation, leaving the object to
-// be read as a plain concept.
-func (d *Daemon) knowsProposition(clause string) (string, bool) {
-	m, ok := d.gram.Comprehend("en", clause, d.resolveConcept, nil)
+// knowsPropositionInLang answers whether GOLEM holds a proposition named as the
+// object of know in any language, using memory-resident know_prop_yes/no templates.
+func (d *Daemon) knowsPropositionInLang(lang, clause string) (string, bool) {
+	m, ok := d.gram.Comprehend(lang, clause, d.resolveIn(lang), nil)
 	if !ok {
 		return "", false
 	}
@@ -272,21 +299,20 @@ func (d *Daemon) knowsProposition(clause string) (string, bool) {
 		return "", false
 	}
 	echo := clause
-	if line, spoke := d.gram.Speak("en", grammar.Meaning{
-		Relation: grammar.Term{Phrase: d.relationName(rel.Content, "en")},
-		Roles: map[string]grammar.Term{
-			"agent":   {Phrase: d.conceptName(agent.Concept.ID, agent.Concept.Content, "en"), Definite: true},
-			"patient": {Phrase: d.conceptName(patient.Concept.ID, patient.Concept.Content, "en"), Definite: true},
-		},
-		Past: m.Past,
-	}); spoke {
-		echo = lowerFirst(strings.TrimSuffix(strings.TrimSpace(line), "."))
+	if lang == "en" {
+		if line, spoke := d.gram.Speak("en", grammar.Meaning{
+			Relation: grammar.Term{Phrase: d.relationName(rel.Content, "en")},
+			Roles: map[string]grammar.Term{
+				"agent":   {Phrase: d.conceptName(agent.Concept.ID, agent.Concept.Content, "en"), Definite: true},
+				"patient": {Phrase: d.conceptName(patient.Concept.ID, patient.Concept.Content, "en"), Definite: true},
+			},
+			Past: m.Past,
+		}); spoke {
+			echo = lowerFirst(strings.TrimSuffix(strings.TrimSpace(line), "."))
+		}
 	}
 	belief, _, _, _ := d.assessProposition(agent.Concept, rel.Content, patient.Concept)
-	if belief == beliefObserved {
-		return "Yes, I know that " + echo + ".", true
-	}
-	return "No, I do not know that " + echo + ".", true
+	return d.formatKnowPropReply(lang, echo, belief == beliefObserved), true
 }
 
 // planKnowledgeQuery answers the open epistemic wh-question off the frame: the know verb

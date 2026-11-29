@@ -219,9 +219,9 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if d.comprehendLocativePattern(frame.Lang, raw, momentID) {
 		return true
 	}
-	// A Latin comparison ("rosa maior quam viola") orders two concepts on a scale
-	// rather than relating them as a clause, so it is read as a comparison first.
-	if frame.Lang == "la" && d.comprehendComparisonLA(raw, momentID) {
+	// Case-driven / free-order comparisons (such as Latin "rosa maior quam viola")
+	// order two concepts on a scale before the verb-clause splitter.
+	if d.gram.CaseDriven(frame.Lang) && d.comprehendComparisonCase(frame.Lang, raw, momentID) {
 		return true
 	}
 	// Memory-resident possession patterns (such as existential "ağacın yaprağı var")
@@ -229,9 +229,9 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if d.comprehendPossessionPattern(frame.Lang, raw, momentID) {
 		return true
 	}
-	// A part-of clause ("the leaf is part of the tree") names a part-whole, which the argument
-	// parse would mistake for a verb clause, so the construction is read before that path.
-	if frame.Lang == "en" && !frame.Comparative && d.comprehendPartWhole(raw, momentID) {
+	// A part-of clause ("the leaf is part of the tree", "el ala es parte de el pájaro")
+	// names a part-whole in any language carrying surface:<lang>:part_of.
+	if !frame.Comparative && d.comprehendPartWhole(frame.Lang, raw, momentID) {
 		return true
 	}
 	m, ok := d.gram.Comprehend(frame.Lang, raw, d.resolveIn(frame.Lang), d.roleFit)
@@ -2251,7 +2251,7 @@ func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
 // posed rather than one role-fit reordered. It returns false when the utterance
 // is not a supposition, so ordinary handling stands. "Never mind" releases it.
 func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
-	clause, ok := supposeClause(frame.Lang, raw)
+	clause, ok := d.supposeClause(frame.Lang, raw)
 	if !ok {
 		return "", false
 	}
@@ -2285,7 +2285,7 @@ func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
 		},
 		Past: past,
 	})
-	return supposeAck(frame.Lang, echo), true
+	return d.supposeAck(frame.Lang, echo), true
 }
 
 // planRelease ends a supposition: "never mind" drops every hypothetical held
@@ -2293,11 +2293,16 @@ func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
 // returns to reasoning from what it believes. It leaves inferred beliefs
 // standing. It returns false when the utterance is not a release.
 func (d *Daemon) planRelease(frame grammar.Frame, raw string) (string, bool) {
-	if !isRelease(raw) {
+	relLang, ok := d.matchReleaseLang(raw)
+	if !ok {
 		return "", false
 	}
 	d.held.clearStatus(heldHypothetical)
-	if ack := d.gram.Word(frame.Lang, "ack_release"); ack != "" {
+	lang := relLang
+	if frame.Lang != "" && frame.Lang != "en" {
+		lang = frame.Lang
+	}
+	if ack := d.gram.Word(lang, "ack_release"); ack != "" {
 		return ack, true
 	}
 	return "All right.", true
@@ -2309,42 +2314,51 @@ func (d *Daemon) planRelease(frame grammar.Frame, raw string) (string, bool) {
 // what to add, so sustained topic and initiative meet in one move. With nothing
 // left it says so. It returns false when the turn is not an invitation to go on.
 func (d *Daemon) planContinue(frame grammar.Frame, raw string) (string, bool) {
-	if !isContinue(raw) {
+	contLang, ok := d.matchContinueLang(raw)
+	if !ok {
 		return "", false
 	}
-	if line, ok := d.volunteerRemark(frame.Lang); ok {
+	lang := contLang
+	if frame.Lang != "" && frame.Lang != "en" {
+		lang = frame.Lang
+	}
+	if line, ok := d.volunteerRemark(lang); ok {
 		return line, true
 	}
-	if msg := d.gram.Word(frame.Lang, "nothing_more"); msg != "" {
+	if msg := d.gram.Word(lang, "nothing_more"); msg != "" {
 		return msg, true
 	}
 	return "I have nothing more to add about it.", true
 }
 
-// isContinue reports whether an utterance is a bare invitation to continue on the
-// topic in mind, carrying no subject of its own.
-func isContinue(raw string) bool {
+// matchContinueLang reports which tongue's memory-resident continue_phrases
+// matches an utterance.
+func (d *Daemon) matchContinueLang(raw string) (string, bool) {
 	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(raw)), "?"))
 	s = strings.TrimSuffix(s, ".")
-	for _, p := range []string{"go on", "tell me more", "what else", "anything else", "what else about it", "and what else", "başka", "devam et", "başka ne"} {
-		if s == p {
-			return true
+	for _, l := range d.gram.Languages() {
+		for _, p := range splitCSVSurface(d.gram.Word(l, "continue_phrases")) {
+			if s == p {
+				return l, true
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
-// supposeClause reads the clause of a supposition, the proposition after a
-// "suppose"/"imagine"/"what if" lead, with any trailing mark dropped. It returns
-// false when the utterance carries no such lead.
-func supposeClause(lang, raw string) (string, bool) {
+// supposeClause reads the clause of a supposition after a tongue's memory-resident
+// suppose_leads prefix, with any trailing mark dropped.
+func (d *Daemon) supposeClause(lang, raw string) (string, bool) {
+	if lang == "" {
+		lang = "en"
+	}
 	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(raw)), "?"))
-	leads := []string{"suppose that ", "suppose ", "imagine that ", "imagine ", "what if "}
-	if lang == "tr" {
-		leads = []string{"diyelim ki ", "varsayalım ki "}
+	leads := splitCSVSurface(d.gram.Word(lang, "suppose_leads"))
+	if len(leads) == 0 && lang == "en" {
+		leads = []string{"suppose that", "suppose", "imagine that", "imagine", "what if"}
 	}
 	for _, lead := range leads {
-		if rest, ok := strings.CutPrefix(s, lead); ok {
+		if rest, ok := strings.CutPrefix(s, lead+" "); ok {
 			if rest = strings.TrimSpace(rest); rest != "" {
 				return rest, true
 			}
@@ -2353,28 +2367,43 @@ func supposeClause(lang, raw string) (string, bool) {
 	return "", false
 }
 
-// isRelease reports whether an utterance ends a supposition: "never mind" and
-// its kin, kept clear of the forget faculty's words so releasing a thought never
-// deletes a concept.
-func isRelease(raw string) bool {
+// matchReleaseLang reports which tongue's memory-resident release_phrases
+// matches an utterance.
+func (d *Daemon) matchReleaseLang(raw string) (string, bool) {
 	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(raw)), "."))
-	for _, p := range []string{"never mind", "nevermind", "never mind that", "boş ver", "neyse"} {
-		if s == p {
-			return true
+	for _, l := range d.gram.Languages() {
+		for _, p := range splitCSVSurface(d.gram.Word(l, "release_phrases")) {
+			if s == p {
+				return l, true
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
-// supposeAck speaks back what is being supposed, the proposition led (English) or
-// trailed (Turkish) by the tongue's supposing word, so the entertained clause is
-// confirmed without being asserted.
-func supposeAck(lang, echo string) string {
+// supposeAck speaks back what is being supposed using surface:<lang>:suppose_ack.
+func (d *Daemon) supposeAck(lang, echo string) string {
 	echo = strings.TrimSuffix(strings.TrimSpace(echo), ".")
-	if lang == "tr" {
-		return upperFirst(echo) + " diyelim."
+	if tpl := d.gram.Word(lang, "suppose_ack"); tpl != "" {
+		out := strings.ReplaceAll(tpl, "{Clause}", upperFirst(echo))
+		out = strings.ReplaceAll(out, "{clause}", lowerFirst(echo))
+		return out
 	}
 	return "Supposing " + lowerFirst(echo) + "."
+}
+
+func splitCSVSurface(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(strings.ToLower(p)); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // propositionHolds reads whether the graph holds a proposition: that the agent
