@@ -142,6 +142,12 @@ func (a *App) Habits() ([]*wire.HabitInfo, error) {
 	}
 	return a.c.Habits()
 }
+func (a *App) Senses() ([]*wire.SenseInfo, error) {
+	if a.err != nil {
+		return nil, a.err
+	}
+	return a.c.Senses()
+}
 func (a *App) Search(query string) ([]*wire.FragmentInfo, error) {
 	if a.err != nil {
 		return nil, a.err
@@ -177,6 +183,19 @@ func (a *App) Tell(content, lang string) (*wire.Response, error) {
 	return a.c.Tell(content, lang)
 }
 
+// TellMedia sends a multimodal chat turn carrying optional text alongside one
+// or more image, video (unpacked to keyframes + WAV audio), or audio files.
+func (a *App) TellMedia(content, lang, source string, attachments []MediaAttachment) (*wire.Response, error) {
+	if a.err != nil {
+		return nil, a.err
+	}
+	parts, err := expandMediaAttachments(attachments)
+	if err != nil {
+		return nil, err
+	}
+	return a.c.TellMedia(content, lang, source, parts)
+}
+
 // See shows GOLEM an image from the window: the bytes arrive base64 encoded and
 // GOLEM answers in its own words with what it recognized.
 func (a *App) See(b64, mime, lang string) (*wire.Response, error) {
@@ -188,6 +207,51 @@ func (a *App) See(b64, mime, lang string) (*wire.Response, error) {
 		return nil, err
 	}
 	return a.c.See(data, mime, lang)
+}
+
+// SeeMedia shows GOLEM an image, camera/screen frame, or video clip (extracting
+// keyframes + audio track when given video bytes).
+func (a *App) SeeMedia(att MediaAttachment, lang string) (*wire.Response, error) {
+	if a.err != nil {
+		return nil, a.err
+	}
+	parts, err := expandMediaAttachments([]MediaAttachment{att})
+	if err != nil {
+		return nil, err
+	}
+	return a.c.SeeFrames(att.Channel, lang, att.Caption, parts)
+}
+
+// Hear sends an audio clip (WAV or any format ffmpeg decodes) to GOLEM's
+// in-engine hearing sense.
+func (a *App) Hear(att MediaAttachment) (*wire.Response, error) {
+	if a.err != nil {
+		return nil, a.err
+	}
+	parts, err := expandMediaAttachments([]MediaAttachment{att})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range parts {
+		if p.Kind == "audio" {
+			return a.c.Hear(p.Data, p.Mime, p.Channel)
+		}
+	}
+	return nil, err
+}
+
+func (a *App) LangList() (string, error) {
+	if a.err != nil {
+		return "", a.err
+	}
+	return a.c.Lang("list", "")
+}
+
+func (a *App) LangLoad(tsv string) (string, error) {
+	if a.err != nil {
+		return "", a.err
+	}
+	return a.c.Lang("load", tsv)
 }
 
 func (a *App) Observe(channel, content string) (*wire.Response, error) {

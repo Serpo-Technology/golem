@@ -66,6 +66,43 @@ type Request struct {
 	// brain still reasons only over Content, the caption. Mime is the type hint.
 	Media []byte `json:"media,omitempty"`
 	Mime  string `json:"mime,omitempty"`
+	// Frames carries one or more media parts for multimodal turns (an image,
+	// video keyframes plus audio track, or audio clip alongside a chat message).
+	Frames []MediaPart `json:"frames,omitempty"`
+}
+
+// MediaPart is one visual or audio attachment on a multimodal request.
+type MediaPart struct {
+	Kind    string `json:"kind,omitempty"`    // "image" or "audio" (inferred from Mime if empty)
+	Channel string `json:"channel,omitempty"` // optional override ("vision:camera", "vision:screen", "vision:video", "hearing:mic", "hearing:video")
+	Mime    string `json:"mime,omitempty"`
+	Data    []byte `json:"data,omitempty"`
+	Caption string `json:"caption,omitempty"` // optional host-transduced screen/accessibility text
+}
+
+// SenseInfo is the wire form of one registered sense in the daemon's Sense registry.
+type SenseInfo struct {
+	Name      string `json:"name"`
+	Channel   string `json:"channel"`
+	Kind      string `json:"kind"`
+	Trusted   bool   `json:"trusted"`
+	Running   bool   `json:"running"`
+	Emitted   int64  `json:"emitted"`
+	Dropped   int64  `json:"dropped"`
+	LastAt    string `json:"last_at,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+}
+
+// PerceptInfo surfaces the glass-box descriptors GOLEM extracted from a seen
+// image/video or heard audio clip so clients can inspect what the engine measured.
+type PerceptInfo struct {
+	Channel      string   `json:"channel,omitempty"`
+	Caption      string   `json:"caption,omitempty"`
+	Recognized   string   `json:"recognized,omitempty"`
+	Features     []string `json:"features,omitempty"`
+	MotionEvents []string `json:"motion_events,omitempty"`
+	AudioSummary string   `json:"audio_summary,omitempty"`
+	FrameCount   int      `json:"frame_count,omitempty"`
 }
 
 type Response struct {
@@ -85,6 +122,8 @@ type Response struct {
 	Health    *Health         `json:"health,omitempty"`
 	Say       string          `json:"say,omitempty"` // a sentence GOLEM built in reply
 	Voice     *VoiceInfo      `json:"voice,omitempty"`
+	Senses    []*SenseInfo    `json:"senses,omitempty"`
+	Percept   *PerceptInfo    `json:"percept,omitempty"`
 }
 
 // VoiceInfo is the wire form of the voice state: whether spoken replies are

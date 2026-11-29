@@ -73,6 +73,18 @@ python3 adapters/golem-speak.py
 
 # the host's senses: feed this machine's load, logs, and active window in
 python3 adapters/golem-senses.py
+
+# vision (image, video keyframes + audio, screen, or camera)
+python3 adapters/golem-vision.py --mode video clip.mp4 --ask "what happened?"
+python3 adapters/golem-vision.py --mode screen --interval 4
+python3 adapters/golem-vision.py --mode camera --interval 2
+
+# hearing (audio file, video audio track, or RMS-gated microphone)
+python3 adapters/golem-hear.py --file bell.wav
+python3 adapters/golem-hear.py --mic --chunk-sec 2.0
+
+# automated external peer / teacher (signed with its enrolled peer key)
+python3 adapters/golem-peer.py --source teacher --backend ollama --model llama3.2
 ```
 
 `golem-listen.py` turns stdin (a keyboard, a speech recognizer, a captioner with

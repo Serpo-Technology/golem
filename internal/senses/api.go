@@ -1,10 +1,12 @@
 package senses
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,13 +20,132 @@ import (
 // Predictor and Calibrator learn baseline steady-state shapes and wake on
 // status changes, error spikes, or missing fields.
 type APISenseSpec struct {
-	Channel    string
-	URL        string
-	Method     string
-	Headers    map[string]string
-	Fields     []string
-	Poll       time.Duration
-	Timeout    time.Duration
+	Name      string
+	Channel   string
+	URL       string
+	Method    string
+	Headers   map[string]string
+	Fields    []string
+	Poll      time.Duration
+	Timeout   time.Duration
+	DeltaOnly bool // suppress unchanged observations between polls
+	Trusted   bool
+}
+
+// APISense implements Sense for a polled HTTP/JSON API endpoint.
+type APISense struct {
+	spec APISenseSpec
+}
+
+// NewAPISense constructs an APISense from spec.
+func NewAPISense(spec APISenseSpec) *APISense {
+	return &APISense{spec: spec}
+}
+
+func (a *APISense) Name() string {
+	if strings.TrimSpace(a.spec.Name) != "" {
+		return strings.TrimSpace(a.spec.Name)
+	}
+	return a.Channel()
+}
+
+func (a *APISense) Channel() string {
+	if ch := strings.TrimSpace(a.spec.Channel); ch != "" {
+		return ch
+	}
+	return "api"
+}
+
+func (a *APISense) Kind() string  { return "api-poll" }
+func (a *APISense) Trusted() bool { return a.spec.Trusted }
+
+// Start polls the configured HTTP endpoint until ctx is cancelled.
+func (a *APISense) Start(ctx context.Context, emitFn func(Observation)) error {
+	ch := a.Channel()
+	poll := a.spec.Poll
+	if poll <= 0 {
+		poll = defaultAPIPoll
+	}
+	timeout := a.spec.Timeout
+	if timeout <= 0 {
+		timeout = defaultAPITimeout
+	}
+	method := strings.ToUpper(strings.TrimSpace(a.spec.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	client := &http.Client{Timeout: timeout}
+	lastSeen := map[string]bool{}
+
+	pollOnce := func() {
+		req, err := http.NewRequestWithContext(ctx, method, a.spec.URL, nil)
+		if err != nil {
+			emitFn(Observation{
+				Channel: ch,
+				Content: fmt.Sprintf("%s error=%s", ch, clipAPI(err.Error())),
+				At:      time.Now(),
+			})
+			return
+		}
+		req.Header.Set("User-Agent", webUserAgent)
+		req.Header.Set("Accept", "application/json, text/plain;q=0.5")
+		for k, v := range a.spec.Headers {
+			req.Header.Set(k, expandEnvValue(v))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			emitFn(Observation{
+				Channel: ch,
+				Content: fmt.Sprintf("%s error=%s", ch, clipAPI(err.Error())),
+				At:      time.Now(),
+			})
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiBodyCap))
+		now := time.Now()
+		lines := ExtractJSONObservations(ch, resp.StatusCode, body, a.spec.Fields)
+		if !a.spec.DeltaOnly {
+			for _, line := range lines {
+				emitFn(Observation{Channel: ch, Content: line, At: now})
+			}
+			return
+		}
+		// DeltaOnly mode emits lines whose value changed since the previous poll,
+		// always passing non-2xx status lines through so outages stay visible.
+		nextSeen := make(map[string]bool, len(lines))
+		for _, line := range lines {
+			nextSeen[line] = true
+			if resp.StatusCode >= 400 || resp.StatusCode < 100 || !lastSeen[line] {
+				emitFn(Observation{Channel: ch, Content: line, At: now})
+			}
+		}
+		lastSeen = nextSeen
+	}
+
+	pollOnce()
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			pollOnce()
+		}
+	}
+}
+
+// expandEnvValue substitutes ${VAR} placeholders from the process environment
+// so API tokens and webhook secrets never need to be stored in config files.
+func expandEnvValue(s string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	return os.Expand(s, os.Getenv)
 }
 
 const (
@@ -38,67 +159,14 @@ const (
 // APISensor polls one configured HTTP/JSON API endpoint on its poll interval
 // and emits normalized observations onto out without ever blocking.
 func APISensor(spec APISenseSpec, out chan Observation, stop <-chan struct{}, dropped *atomic.Int64) {
-	ch := strings.TrimSpace(spec.Channel)
-	if ch == "" {
-		ch = "api"
-	}
-	poll := spec.Poll
-	if poll <= 0 {
-		poll = defaultAPIPoll
-	}
-	timeout := spec.Timeout
-	if timeout <= 0 {
-		timeout = defaultAPITimeout
-	}
-	method := strings.ToUpper(strings.TrimSpace(spec.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	client := &http.Client{Timeout: timeout}
-
-	pollOnce := func() {
-		req, err := http.NewRequest(method, spec.URL, nil)
-		if err != nil {
-			emit(out, dropped, Observation{
-				Channel: ch,
-				Content: fmt.Sprintf("%s error=%s", ch, clipAPI(err.Error())),
-				At:      time.Now(),
-			})
-			return
-		}
-		req.Header.Set("User-Agent", webUserAgent)
-		req.Header.Set("Accept", "application/json, text/plain;q=0.5")
-		for k, v := range spec.Headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			emit(out, dropped, Observation{
-				Channel: ch,
-				Content: fmt.Sprintf("%s error=%s", ch, clipAPI(err.Error())),
-				At:      time.Now(),
-			})
-			return
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiBodyCap))
-		now := time.Now()
-		for _, line := range ExtractJSONObservations(ch, resp.StatusCode, body, spec.Fields) {
-			emit(out, dropped, Observation{Channel: ch, Content: line, At: now})
-		}
-	}
-
-	pollOnce()
-	tick := time.NewTicker(poll)
-	defer tick.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-tick.C:
-			pollOnce()
-		}
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-stop
+		cancel()
+	}()
+	_ = NewAPISense(spec).Start(ctx, func(o Observation) {
+		emit(out, dropped, o)
+	})
 }
 
 // ExtractJSONObservations turns one HTTP response into concise, normalized

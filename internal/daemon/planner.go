@@ -1142,6 +1142,15 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	if ans, ok := d.planColorNaming(frame, raw); ok {
 		return ans, nil
 	}
+	// "That sound is a chime": ostensive sound naming right after hearing a clip.
+	if ans, ok := d.planSoundNaming(frame, raw); ok {
+		return ans, nil
+	}
+	// Immediate perceptual questions ("what is this?", "what do you see?",
+	// "what do you hear?", "what happened?") answered from fresh visual/audio focus.
+	if ans, ok := d.planMediaQuestion(frame, raw); ok {
+		return ans, nil
+	}
 
 	// A yes/no question is checked, not asserted: "did the dog chase the cat"
 	// reads whether the graph holds the proposition and answers yes or no. It

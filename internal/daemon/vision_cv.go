@@ -41,7 +41,95 @@ type VisualDescriptors struct {
 	SpatialLayout string
 	FrameDelta    float64 // mean abs luminance diff against previous frame; -1 if none
 	MotionBand    string
+	MotionEvents  []string
 	LumGrid       []float64
+}
+
+// visionTrack holds the previous frame state for one visual channel ("vision",
+// "vision:camera", "vision:screen", "vision:video") so cross-frame motion and
+// video/camera trajectories stay isolated per stream.
+type visionTrack struct {
+	lum     []float64
+	regions []VisualRegion
+	fragID  uint64
+	at      time.Time
+}
+
+const visionSequenceWindow = 30 * time.Second
+
+// trackRegionMotion compares segmented foreground regions between two
+// consecutive frames on the same visual channel and emits interpretable motion
+// events ("moved_left", "moved_right", "moved_up", "moved_down", "approaching",
+// "receding", "appeared", "disappeared").
+func trackRegionMotion(prev, cur []VisualRegion) []string {
+	if len(prev) == 0 && len(cur) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	add := func(ev string) {
+		if !seen[ev] {
+			seen[ev] = true
+		}
+	}
+	if len(cur) > len(prev) {
+		add("appeared")
+	} else if len(cur) < len(prev) {
+		add("disappeared")
+	}
+	used := make([]bool, len(prev))
+	for _, r := range cur {
+		bestIdx := -1
+		bestDist := 1e9
+		for i, p := range prev {
+			if used[i] {
+				continue
+			}
+			// Prefer matching same color when multiple regions exist.
+			if len(cur) > 1 && len(prev) > 1 && r.Color != p.Color {
+				continue
+			}
+			dx, dy := r.CX-p.CX, r.CY-p.CY
+			dist := dx*dx + dy*dy
+			if dist < bestDist {
+				bestDist = dist
+				bestIdx = i
+			}
+		}
+		if bestIdx < 0 {
+			continue
+		}
+		used[bestIdx] = true
+		p := prev[bestIdx]
+		dx := r.CX - p.CX
+		dy := r.CY - p.CY
+		if dx >= 0.08 {
+			add("moved_right")
+		} else if dx <= -0.08 {
+			add("moved_left")
+		}
+		if dy >= 0.08 {
+			add("moved_down")
+		} else if dy <= -0.08 {
+			add("moved_up")
+		}
+		if p.Area > 0 {
+			ratio := float64(r.Area) / float64(p.Area)
+			if ratio >= 1.35 {
+				add("approaching")
+			} else if ratio <= 0.72 {
+				add("receding")
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for ev := range seen {
+		out = append(out, ev)
+	}
+	sort.Strings(out)
+	return out
 }
 
 var hsvBinNames = [8]string{"red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"}
@@ -384,7 +472,27 @@ func (s sighting) visualFeatureWeights() map[string]float64 {
 	if s.cv.MotionBand != "" {
 		feats["vis:motion:"+s.cv.MotionBand] = 0.75
 	}
+	for _, ev := range s.cv.MotionEvents {
+		feats["vis:event:"+ev] = 0.8
+	}
+	if len(s.cv.Regions) > 1 {
+		for _, r := range s.cv.Regions {
+			if r.Color != "" {
+				feats["vis:region:"+r.Color] = 0.7
+			}
+		}
+	}
 	return feats
+}
+
+func (s sighting) featureList() []string {
+	feats := s.visualFeatureWeights()
+	names := make([]string, 0, len(feats))
+	for k := range feats {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // attachVisualFeatures stores a sighting's classical CV descriptors directly

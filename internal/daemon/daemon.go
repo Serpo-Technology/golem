@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"bufio"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -58,9 +59,10 @@ type Daemon struct {
 	stats       map[string]*wire.ChannelStat
 	drops       map[string]*atomic.Int64
 
-	obs  chan senses.Observation
-	reqs chan ipcReq
-	stop chan struct{} // closed to stop sensor goroutines
+	obs    chan senses.Observation
+	reqs   chan ipcReq
+	stop   chan struct{} // closed to stop sensor goroutines
+	senses *senses.Registry
 
 	started      time.Time
 	lastObs      time.Time
@@ -88,6 +90,7 @@ type Daemon struct {
 	askedGoals    map[string]bool
 	lastStuckText string
 	lastVisionLum []float64
+	visionTracks  map[string]visionTrack
 
 	// pendingRetune is the one self-tuning wish the nightly review may hold
 	// at a time: formed from the experiment trail, built by the retune act
@@ -277,9 +280,16 @@ type Daemon struct {
 	// colour is crimson") grounds the word to what was measured and moves that cell's
 	// prototype toward the raw colour, so colour is learned by being shown and told, not
 	// by a command. It lapses with the conversational moment.
-	sawCell  string
-	sawColor [3]float64
-	sawAt    time.Time
+	sawCell      string
+	sawColor     [3]float64
+	sawAt        time.Time
+	sawFragID    uint64
+	sawSummary   string
+	heardFragID  uint64
+	heardCaption string
+	heardSummary string
+	heardDesc    AcousticDescriptors
+	heardAt      time.Time
 
 	// colourCells are the perceptual colour-sense concepts (percept:col:*), innate
 	// scaffolding a colour word names, kept out of the grown-concept listing the way
@@ -1727,35 +1737,67 @@ func (d *Daemon) handleNow(req wire.Request) (wire.Response, bool) {
 	}
 }
 
-// startSensors launches the built-in senses the config asks for. Every
-// sensor is a goroutine that emits into the shared workspace queue and
-// stops when d.stop closes. Drop counters are created here, before the
-// goroutines exist, so the map is never written concurrently.
+// startSensors registers every configured built-in, HTTP-polled API, and
+// webhook push sense into the daemon's Sense registry and starts them under a
+// shared cancellation context tied to d.stop.
 func (d *Daemon) startSensors() {
+	reg := senses.NewRegistry()
+	d.senses = reg
 	var active []string
 	ch := d.cfg.Channels
 	if ch.Synthetic {
-		go senses.LogSensor("synthetic", d.obs, d.stop, d.dropCounter("synthetic"))
+		reg.Register(senses.FuncSense{
+			SenseName: "synthetic", SenseChannel: "synthetic", SenseKind: "builtin", SenseTrusted: true,
+			Run: func(out chan senses.Observation, stop <-chan struct{}, dropped *atomic.Int64) {
+				senses.LogSensor("synthetic", out, stop, dropped)
+			},
+		})
 		active = append(active, "synthetic")
 	}
 	if len(ch.WatchDirs) > 0 {
-		go senses.FileSensor(ch.WatchDirs, d.obs, d.stop, d.dropCounter("files"))
+		dirs := append([]string(nil), ch.WatchDirs...)
+		reg.Register(senses.FuncSense{
+			SenseName: "files", SenseChannel: "files", SenseKind: "builtin", SenseTrusted: true,
+			Run: func(out chan senses.Observation, stop <-chan struct{}, dropped *atomic.Int64) {
+				senses.FileSensor(dirs, out, stop, dropped)
+			},
+		})
 		active = append(active, fmt.Sprintf("files(%d dirs)", len(ch.WatchDirs)))
 	}
 	if ch.Vitals {
-		go senses.VitalsSensor(d.obs, d.stop, d.dropCounter("vitals"))
+		reg.Register(senses.FuncSense{
+			SenseName: "vitals", SenseChannel: "vitals", SenseKind: "builtin", SenseTrusted: true,
+			Run: senses.VitalsSensor,
+		})
 		active = append(active, "vitals")
 	}
 	if ch.Syslog {
-		go senses.SyslogSensor(d.obs, d.stop, d.dropCounter("syslog"))
+		reg.Register(senses.FuncSense{
+			SenseName: "syslog", SenseChannel: "syslog", SenseKind: "builtin", SenseTrusted: true,
+			Run: senses.SyslogSensor,
+		})
 		active = append(active, "syslog")
 	}
 	if len(ch.TailFiles) > 0 {
-		senses.TailSensor(ch.TailFiles, d.obs, d.stop, d.dropCounter("reading"))
+		files := append([]string(nil), ch.TailFiles...)
+		reg.Register(senses.FuncSense{
+			SenseName: "reading", SenseChannel: "reading", SenseKind: "builtin", SenseTrusted: true,
+			Run: func(out chan senses.Observation, stop <-chan struct{}, dropped *atomic.Int64) {
+				senses.TailSensor(files, out, stop, dropped)
+				<-stop
+			},
+		})
 		active = append(active, fmt.Sprintf("reading(%d files)", len(ch.TailFiles)))
 	}
 	if len(ch.WatchURLs) > 0 {
-		go senses.WebSensor(ch.WatchURLs, d.cfg.WebPoll(), d.obs, d.stop, d.dropCounter("web"))
+		urls := append([]string(nil), ch.WatchURLs...)
+		poll := d.cfg.WebPoll()
+		reg.Register(senses.FuncSense{
+			SenseName: "web", SenseChannel: "web", SenseKind: "builtin", SenseTrusted: false,
+			Run: func(out chan senses.Observation, stop <-chan struct{}, dropped *atomic.Int64) {
+				senses.WebSensor(urls, poll, out, stop, dropped)
+			},
+		})
 		active = append(active, fmt.Sprintf("web(%d urls, untrusted)", len(ch.WatchURLs)))
 	}
 	for _, api := range ch.APISenses {
@@ -1766,21 +1808,51 @@ func (d *Daemon) startSensors() {
 		if chName == "" {
 			chName = "api"
 		}
-		go senses.APISensor(senses.APISenseSpec{
-			Channel: chName,
-			URL:     api.URL,
-			Method:  api.Method,
-			Headers: api.Headers,
-			Fields:  api.Fields,
-			Poll:    time.Duration(api.PollSec * float64(time.Second)),
-			Timeout: time.Duration(api.TimeoutSec) * time.Second,
-		}, d.obs, d.stop, d.dropCounter(chName))
+		reg.Register(senses.NewAPISense(senses.APISenseSpec{
+			Name:      api.Name,
+			Channel:   chName,
+			URL:       api.URL,
+			Method:    api.Method,
+			Headers:   api.Headers,
+			Fields:    api.Fields,
+			Poll:      time.Duration(api.PollSec * float64(time.Second)),
+			Timeout:   time.Duration(api.TimeoutSec) * time.Second,
+			DeltaOnly: api.DeltaOnly,
+			Trusted:   api.Trusted,
+		}))
 		active = append(active, chName)
 	}
+	for _, wh := range ch.Webhooks {
+		if strings.TrimSpace(wh.Listen) == "" {
+			continue
+		}
+		chName := strings.TrimSpace(wh.Channel)
+		if chName == "" {
+			chName = "webhook"
+		}
+		reg.Register(senses.NewWebhookSense(senses.WebhookSenseSpec{
+			Name:    wh.Name,
+			Channel: chName,
+			Listen:  wh.Listen,
+			Secret:  wh.Secret,
+			Fields:  wh.Fields,
+			Trusted: wh.Trusted,
+		}))
+		active = append(active, chName+"(webhook)")
+	}
 	if ch.Screen {
-		go senses.ScreenSensor(d.obs, d.stop, d.dropCounter("screen"))
+		reg.Register(senses.FuncSense{
+			SenseName: "screen", SenseChannel: "screen", SenseKind: "builtin", SenseTrusted: true,
+			Run: senses.ScreenSensor,
+		})
 		active = append(active, "screen")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-d.stop
+		cancel()
+	}()
+	reg.StartAll(ctx, d.obs, d.dropCounter)
 	if ch.Voice {
 		active = append(active, "voice(out)")
 	}
@@ -1951,7 +2023,7 @@ func (d *Daemon) process(o senses.Observation, forced, bind bool) wire.ObserveRe
 	// working-memory focus, recent episodic adjacency, and action grounding:
 	// its lines encode lightly and grow vocabulary, but can never link to
 	// recent trusted actions, hijack attention anchors, or cue habits.
-	untrusted := !forced && d.cfg.Untrusted(o.Channel)
+	untrusted := !forced && (d.cfg.Untrusted(o.Channel) || d.senses.IsUntrusted(o.Channel))
 
 	// Cross-episode de-duplication, on a sub-conscious channel only. A percept already
 	// taken in during this episode (no gap longer than the episode window since it was
@@ -2754,43 +2826,87 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		}
 		return wire.Response{OK: true, Observe: &res}, false, false
 
-	case "see":
-		// GOLEM's own eye: it reads the image's pixels and works out the interpretable
-		// attributes its captions are made of, so the percept is described in its own
-		// words rather than handed a caption from outside. The raw bytes are kept beside
-		// the percept, and it says what known thing the attributes it made out resemble,
-		// its own recognition off its own resemblance walk.
-		if len(req.Media) == 0 {
-			return wire.Response{Error: "see needs an image"}, false, false
-		}
-		sight, ok := d.measure(req.Media)
-		if !ok {
-			return wire.Response{Error: "the image could not be made out"}, false, false
-		}
-		// Hold what was just seen in focus, so a colour told right after ("its colour is
-		// crimson") grounds to the cell the eye measured and moves its prototype toward
-		// the raw colour, learned by being shown and told rather than by a command.
-		d.sawCell, d.sawColor, d.sawAt = sight.cell, sight.color, time.Now()
-		caption, mime := d.render(sight, req.Lang), sight.mime
-		res := d.process(senses.Observation{Channel: "vision", Content: caption, At: time.Now()}, true, true)
-		if res.FragmentID == 0 {
-			return wire.Response{Error: "the percept could not be stored; check the daemon log"}, false, false
-		}
-		d.attachVisualFeatures(res.FragmentID, sight)
-		if d.media != nil {
-			if hash, err := d.media.Put(req.Media); err != nil {
-				fmt.Fprintf(d.out, "media store error: %v\n", err)
-			} else if err := d.store.SetMedia(res.FragmentID, hash, mime); err != nil {
-				fmt.Fprintf(d.out, "media reference error: %v\n", err)
+	case "senses":
+		snap := d.senses.Snapshot()
+		infos := make([]*wire.SenseInfo, 0, len(snap))
+		for _, s := range snap {
+			info := &wire.SenseInfo{
+				Name:      s.Name,
+				Channel:   s.Channel,
+				Kind:      s.Kind,
+				Trusted:   s.Trusted,
+				Running:   s.Running,
+				Emitted:   s.Emitted,
+				Dropped:   s.Dropped,
+				LastError: s.LastError,
 			}
+			if !s.LastAt.IsZero() {
+				info.LastAt = s.LastAt.Format(time.RFC3339)
+			}
+			infos = append(infos, info)
 		}
-		say := "I see " + caption + "."
-		if resembled := d.recognize(caption); len(resembled) > 0 {
-			say += " It looks like " + resembled[0].Content + "."
+		return wire.Response{OK: true, Senses: infos}, false, false
+
+	case "see":
+		// GOLEM's own eye: it reads pixels across images, camera frames, screens,
+		// or video keyframes (plus any synchronized video audio frames), extracts
+		// interpretable classical CV and motion descriptors, keeps raw bytes
+		// content-addressed, and answers in its own words.
+		if len(req.Media) == 0 && len(req.Frames) == 0 {
+			return wire.Response{Error: "see needs an image or frames"}, false, false
+		}
+		if len(req.Frames) == 0 && len(req.Media) > 0 {
+			req.Frames = []wire.MediaPart{{
+				Kind:    "image",
+				Channel: req.Channel,
+				Mime:    req.Mime,
+				Data:    req.Media,
+				Caption: req.Content,
+			}}
+		}
+		percept, say, fragID, err := d.ingestMediaParts(req)
+		if err != nil {
+			return wire.Response{Error: err.Error()}, false, false
 		}
 		d.speak(say)
-		resp := wire.Response{OK: true, Say: say, Observe: &res}
-		if seeds, err := d.store.FragmentsByIDs([]uint64{res.FragmentID}); err == nil && len(seeds) == 1 {
+		resp := wire.Response{OK: true, Say: say, Percept: percept}
+		if fragID != 0 {
+			resp.Observe = &wire.ObserveResult{FragmentID: fragID, Conscious: true}
+			if seeds, err := d.store.FragmentsByIDs([]uint64{fragID}); err == nil && len(seeds) == 1 {
+				if cloud, err := d.spread(seeds); err == nil {
+					resp.Fragments = cloud
+				}
+			}
+		}
+		return resp, false, false
+
+	case "hear":
+		// GOLEM's own ear: decodes raw PCM WAV audio inside the Go engine,
+		// measures classical DSP acoustic descriptors (loudness, pitch, timbre,
+		// harmonicity, temporal envelope, 8-band spectrum), attaches KindFeature
+		// nodes, stores raw audio content-addressed, and recognizes familiar sounds.
+		if len(req.Media) == 0 {
+			return wire.Response{Error: "hear needs audio bytes (wav)"}, false, false
+		}
+		out, err := d.hearClip(req.Channel, req.Media, req.Mime)
+		if err != nil {
+			return wire.Response{Error: err.Error()}, false, false
+		}
+		d.heardSummary = out.Say
+		d.speak(out.Say)
+		resp := wire.Response{
+			OK:      true,
+			Say:     out.Say,
+			Observe: &out.Observe,
+			Percept: &wire.PerceptInfo{
+				Channel:      out.Channel,
+				Caption:      out.Caption,
+				Recognized:   out.Recognized,
+				Features:     out.Features,
+				AudioSummary: out.Caption,
+			},
+		}
+		if seeds, err := d.store.FragmentsByIDs([]uint64{out.FragID}); err == nil && len(seeds) == 1 {
 			if cloud, err := d.spread(seeds); err == nil {
 				resp.Fragments = cloud
 			}
@@ -2842,7 +2958,25 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		return wire.Response{OK: true, Say: runSummary(rawRes)}, false, false
 
 	case "tell":
-		if req.Content == "" {
+		var mediaPercept *wire.PerceptInfo
+		var mediaSay string
+		var mediaFragID uint64
+		if len(req.Media) > 0 || len(req.Frames) > 0 {
+			var err error
+			mediaPercept, mediaSay, mediaFragID, err = d.ingestMediaParts(req)
+			if err != nil {
+				return wire.Response{Error: err.Error()}, false, false
+			}
+		}
+		if strings.TrimSpace(req.Content) == "" {
+			if mediaPercept != nil {
+				d.speak(mediaSay)
+				resp := wire.Response{OK: true, Say: mediaSay, Percept: mediaPercept}
+				if mediaFragID != 0 {
+					resp.Observe = &wire.ObserveResult{FragmentID: mediaFragID, Conscious: true}
+				}
+				return resp, false, false
+			}
 			return wire.Response{Error: "tell needs words"}, false, false
 		}
 		if req.Query != "" {
@@ -3084,6 +3218,12 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 			// members spreads its ostension, so a cross-tongue name diluted by a
 			// lingering scene-mate binds to its referent rather than splitting a phantom.
 			d.recordOstension(named, time.Now(), res.FragmentID)
+		}
+		if mediaPercept != nil {
+			resp.Percept = mediaPercept
+			if resp.Say == "" {
+				resp.Say = mediaSay
+			}
 		}
 		// A reply that was built is also spoken when the voice is on.
 		d.speak(resp.Say)

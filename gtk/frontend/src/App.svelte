@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import {
-    Status, Concepts, Cognition, Health, Audit, Search,
-    Tell, See, Observe, Trust, Enroll,
-    Retune, Runtime, Voice, Sleep, Forget,
+    Status, Concepts, Cognition, Health, Audit, Search, Senses,
+    Tell, TellMedia, See, SeeMedia, Hear, Observe, Trust, Enroll,
+    Retune, Runtime, Voice, Sleep, Forget, LangList, LangLoad,
     Edit, Mark, Delete, Connect, ConnInfo, GenerateKeypair,
   } from '../wailsjs/go/main/App';
   import { EventsOn } from '../wailsjs/runtime/runtime';
@@ -26,11 +26,132 @@
   let lastReply = '';
   let lastReplyAt = 0;
 
+  // --- multimodal helpers ---
+  type PendingAtt = {
+    name: string;
+    mime: string;
+    data: string; // base64
+    channel?: string;
+    preview?: string;
+  };
+
+  function bytesToBase64(buf: Uint8Array): string {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < buf.length; i += chunk) {
+      bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function encodePCM16WAV(samples: Float32Array, sampleRate: number): Uint8Array {
+    const dataLen = samples.length * 2;
+    const out = new ArrayBuffer(44 + dataLen);
+    const v = new DataView(out);
+    const writeStr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    v.setUint32(4, 36 + dataLen, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true);
+    v.setUint32(28, sampleRate * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    v.setUint32(40, dataLen, true);
+    let off = 44;
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
+    }
+    return new Uint8Array(out);
+  }
+
+  async function captureVideoFrame(mode: 'camera' | 'screen'): Promise<PendingAtt | null> {
+    const md = navigator.mediaDevices;
+    if (!md) { fail('media capture is unavailable in this webview'); return null; }
+    const stream = mode === 'camera'
+      ? await md.getUserMedia({ video: { width: 320, height: 240 }, audio: false })
+      : await (md as any).getDisplayMedia({ video: true, audio: false });
+    try {
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      await new Promise((r) => setTimeout(r, 150));
+      const w = Math.min(320, video.videoWidth || 320);
+      const h = Math.round(w * ((video.videoHeight || 240) / (video.videoWidth || 320)));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d')?.drawImage(video, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/png');
+      const b64 = dataUrl.split(',')[1] || '';
+      return {
+        name: `${mode}-frame.png`,
+        mime: 'image/png',
+        data: b64,
+        channel: mode === 'camera' ? 'vision:camera' : 'vision:screen',
+        preview: dataUrl,
+      };
+    } finally {
+      stream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+    }
+  }
+
+  let recordingAudio = false;
+  async function recordMicWAV(durationMs = 2500): Promise<PendingAtt | null> {
+    const md = navigator.mediaDevices;
+    if (!md?.getUserMedia) { fail('microphone capture is unavailable in this webview'); return null; }
+    recordingAudio = true;
+    const stream = await md.getUserMedia({ audio: true, video: false });
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks: Float32Array[] = [];
+      proc.onaudioprocess = (ev: AudioProcessingEvent) => {
+        chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      await new Promise((r) => setTimeout(r, durationMs));
+      proc.disconnect();
+      src.disconnect();
+      const sr = ctx.sampleRate || 16000;
+      await ctx.close();
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Float32Array(total);
+      let offset = 0;
+      for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+      const wav = encodePCM16WAV(merged, sr);
+      return { name: 'mic-clip.wav', mime: 'audio/wav', data: bytesToBase64(wav), channel: 'hearing:mic' };
+    } finally {
+      recordingAudio = false;
+      stream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+    }
+  }
+
   // --- chat ---
-  type Turn = { who: 'me' | 'golem'; text: string; unprompted?: boolean; note?: boolean };
+  type Turn = {
+    who: 'me' | 'golem';
+    text: string;
+    unprompted?: boolean;
+    note?: boolean;
+    previews?: string[];
+    attachments?: string[];
+    features?: string[];
+    motion?: string[];
+  };
   let turns: Turn[] = [];
   let chatInput = '';
   let chatLang = '';
+  let chatSource = '';
+  let chatPending: PendingAtt[] = [];
   let voiceOut = false;
   let listening = false;
   let recog: any = null;
@@ -51,19 +172,59 @@
     } catch { /* no speech synthesis here */ }
   }
 
+  async function onChatAttach(e: Event) {
+    const files = Array.from((e.target as HTMLInputElement).files ?? []);
+    for (const file of files) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const b64 = bytesToBase64(buf);
+      const mime = file.type || (file.name.endsWith('.wav') ? 'audio/wav' : 'application/octet-stream');
+      chatPending = [...chatPending, {
+        name: file.name,
+        mime,
+        data: b64,
+        preview: mime.startsWith('image/') ? `data:${mime};base64,${b64}` : undefined,
+      }];
+    }
+    (e.target as HTMLInputElement).value = '';
+  }
+
+  async function attachCapture(kind: 'camera' | 'screen' | 'audio') {
+    try {
+      const att = kind === 'audio' ? await recordMicWAV() : await captureVideoFrame(kind);
+      if (att) chatPending = [...chatPending, att];
+      clearErr();
+    } catch (e) { fail(e); }
+  }
+
+  function removePending(idx: number) {
+    chatPending = chatPending.filter((_, i) => i !== idx);
+  }
+
   async function send() {
     const text = chatInput.trim();
-    if (!text) return;
-    pushTurn({ who: 'me', text });
+    const atts = [...chatPending];
+    if (!text && atts.length === 0) return;
+    pushTurn({
+      who: 'me',
+      text: text || `[${atts.map(a => a.name).join(', ')}]`,
+      previews: atts.filter(a => a.preview).map(a => a.preview as string),
+      attachments: atts.filter(a => !a.preview).map(a => a.name),
+    });
     chatInput = '';
+    chatPending = [];
     try {
-      const resp = await Tell(text, chatLang);
+      const resp = (atts.length > 0 || chatSource.trim() !== '')
+        ? await TellMedia(text, chatLang, chatSource.trim(), atts.map(a => ({
+            data: a.data, mime: a.mime, name: a.name, channel: a.channel ?? '', caption: '',
+          })))
+        : await Tell(text, chatLang);
       const say = (resp?.say ?? '').trim();
-      if (say) { pushTurn({ who: 'golem', text: say }); lastReply = say; lastReplyAt = Date.now(); speak(say); }
-      else {
-        // GOLEM had nothing to answer: it files a word or a statement it cannot
-        // ground silently. Acknowledge it so the chat is never dead, and hint
-        // what draws a reply.
+      const features = resp?.percept?.features ?? [];
+      const motion = resp?.percept?.motion_events ?? [];
+      if (say) {
+        pushTurn({ who: 'golem', text: say, features, motion });
+        lastReply = say; lastReplyAt = Date.now(); speak(say);
+      } else {
         const n = resp?.fragments?.length ?? 0;
         pushTurn({ who: 'golem', note: true,
           text: n ? `filed; it brought ${n} thing${n > 1 ? 's' : ''} to mind. Ask a question ("what is X", "is X a Y") to get an answer.`
@@ -101,22 +262,72 @@
   }
 
   // --- senses ---
+  let activeSenses: wire.SenseInfo[] = [];
   let obsChannel = 'reading';
   let obsText = '';
   let seeCaption = '';
   let seeThumb = '';
+  let seeFeatures: string[] = [];
+  let seeMotion: string[] = [];
+  let hearCaption = '';
+  let hearFeatures: string[] = [];
+
+  async function loadSenses() {
+    try { activeSenses = (await Senses()) ?? []; clearErr(); } catch (e) { fail(e); }
+  }
   async function doObserve() {
     if (!obsText.trim()) return;
     try { const r = await Observe(obsChannel, obsText); obsText = ''; clearErr(); refresh(); seeCaption = (r?.say ?? '') || 'filed.'; } catch (e) { fail(e); }
   }
-  async function onImage(e: Event) {
+  async function onMediaVision(e: Event) {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     const buf = new Uint8Array(await file.arrayBuffer());
-    let bin = ''; for (const b of buf) bin += String.fromCharCode(b);
-    const b64 = btoa(bin);
-    seeThumb = `data:${file.type};base64,${b64}`;
-    try { const r = await See(b64, file.type, chatLang); seeCaption = r?.say ?? ''; clearErr(); } catch (err) { fail(err); }
+    const b64 = bytesToBase64(buf);
+    const mime = file.type || 'image/png';
+    seeThumb = mime.startsWith('image/') ? `data:${mime};base64,${b64}` : '';
+    try {
+      const r = await SeeMedia({ data: b64, mime, name: file.name, channel: mime.startsWith('video/') ? 'vision:video' : 'vision', caption: '' }, chatLang);
+      seeCaption = r?.say ?? '';
+      seeFeatures = r?.percept?.features ?? [];
+      seeMotion = r?.percept?.motion_events ?? [];
+      clearErr();
+    } catch (err) { fail(err); }
+  }
+  async function senseCapture(mode: 'camera' | 'screen') {
+    try {
+      const att = await captureVideoFrame(mode);
+      if (!att) return;
+      seeThumb = att.preview ?? '';
+      const r = await SeeMedia({ data: att.data, mime: att.mime, name: att.name, channel: att.channel ?? '', caption: '' }, chatLang);
+      seeCaption = r?.say ?? '';
+      seeFeatures = r?.percept?.features ?? [];
+      seeMotion = r?.percept?.motion_events ?? [];
+      clearErr();
+    } catch (err) { fail(err); }
+  }
+  async function onAudioFile(e: Event) {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const b64 = bytesToBase64(buf);
+    const mime = file.type || 'audio/wav';
+    try {
+      const r = await Hear({ data: b64, mime, name: file.name, channel: 'hearing', caption: '' });
+      hearCaption = r?.say ?? '';
+      hearFeatures = r?.percept?.features ?? [];
+      clearErr();
+    } catch (err) { fail(err); }
+  }
+  async function senseRecordMic() {
+    try {
+      const att = await recordMicWAV();
+      if (!att) return;
+      const r = await Hear({ data: att.data, mime: att.mime, name: att.name, channel: 'hearing:mic', caption: '' });
+      hearCaption = r?.say ?? '';
+      hearFeatures = r?.percept?.features ?? [];
+      clearErr();
+    } catch (err) { fail(err); }
   }
 
   // --- memory ---
@@ -165,11 +376,15 @@
   let retuneFile = 'internal/daemon/experiment.go', retuneConst = 'experimentConf', retuneVal = '0.6';
   let voiceName = '';
   let forgetQuery = '';
+  let langListOut = '';
+  let langPackTSV = '';
   async function runtime(arg: string) { try { ctlSay = await Runtime(arg); refresh(); clearErr(); } catch (e) { fail(e); } }
   async function voice(arg: string) { try { const v = await Voice(arg, voiceName); ctlSay = v?.say ?? ''; refresh(); clearErr(); } catch (e) { fail(e); } }
   async function doSleep() { try { await Sleep(); ctlSay = 'consolidated once.'; refresh(); clearErr(); } catch (e) { fail(e); } }
   async function doRetune() { try { ctlSay = await Retune(retuneFile, retuneConst, retuneVal); clearErr(); } catch (e) { fail(e); } }
   async function doForget() { try { ctlSay = await Forget(forgetQuery); forgetQuery = ''; refresh(); clearErr(); } catch (e) { fail(e); } }
+  async function doLangList() { try { langListOut = await LangList(); clearErr(); } catch (e) { fail(e); } }
+  async function doLangLoad() { if (!langPackTSV.trim()) return; try { ctlSay = await LangLoad(langPackTSV); langPackTSV = ''; await doLangList(); clearErr(); } catch (e) { fail(e); } }
 
   // --- settings ---
   let sNet = 'tcp', sAddr = '127.0.0.1:7777', sKey = '';
@@ -183,9 +398,11 @@
 
   function pick(p: Panel) {
     panel = p;
+    if (p === 'senses') loadSenses();
     if (p === 'memory' && memView === 'concepts') loadConcepts();
     if (p === 'trail') loadAudit();
     if (p === 'mind') loadMind();
+    if (p === 'controls') doLangList();
   }
 
   let timer: any;
@@ -259,15 +476,50 @@
             {#each turns as t}
               <div class="turn {t.who}" class:unprompted={t.unprompted} class:note={t.note}>
                 {#if !t.note}<span class="who">{t.who === 'me' ? 'you' : 'golem'}{t.unprompted ? ' (aloud)' : ''}</span>{/if}
+                {#if t.previews?.length}
+                  <div class="media-strip">
+                    {#each t.previews as src}<img class="chat-thumb" {src} alt="attachment" />{/each}
+                  </div>
+                {/if}
+                {#if t.attachments?.length}
+                  <div class="chips">
+                    {#each t.attachments as nm}<span class="chip">{nm}</span>{/each}
+                  </div>
+                {/if}
                 <span class="text">{t.text}</span>
+                {#if t.motion?.length || t.features?.length}
+                  <div class="chips">
+                    {#each t.motion ?? [] as m}<span class="chip motion">{m}</span>{/each}
+                    {#each (t.features ?? []).slice(0, 8) as f}<span class="chip feat">{f}</span>{/each}
+                  </div>
+                {/if}
               </div>
             {/each}
-            {#if turns.length === 0}<div class="hint">Say something. GOLEM answers in what it understands, and speaks its own thoughts here too.</div>{/if}
+            {#if turns.length === 0}<div class="hint">Say something or attach an image, video, or audio clip. GOLEM answers in what it understands and speaks its own curiosity questions here too.</div>{/if}
           </div>
+          {#if chatPending.length > 0}
+            <div class="pending-bar">
+              {#each chatPending as att, idx}
+                <span class="pending-chip">
+                  {#if att.preview}<img class="mini-thumb" src={att.preview} alt={att.name} />{/if}
+                  {att.name}
+                  <button type="button" class="mini" on:click={() => removePending(idx)}>x</button>
+                </span>
+              {/each}
+            </div>
+          {/if}
           <form class="composer" on:submit|preventDefault={send}>
             <select bind:value={chatLang} title="language"><option value="">en</option><option value="tr">tr</option><option value="la">la</option></select>
-            <input placeholder="tell GOLEM something" bind:value={chatInput} />
-            <button type="button" class:active={listening} on:click={toggleListen} title="speak">{listening ? '...' : 'mic'}</button>
+            <input class="src" placeholder="source (self)" bind:value={chatSource} title="optional peer source name" />
+            <label class="attach-btn" title="attach image, video, or audio">
+              +media
+              <input type="file" accept="image/*,video/*,audio/*" multiple hidden on:change={onChatAttach} />
+            </label>
+            <button type="button" on:click={() => attachCapture('camera')} title="capture camera frame">cam</button>
+            <button type="button" on:click={() => attachCapture('screen')} title="capture screen frame">scr</button>
+            <button type="button" class:active={recordingAudio} on:click={() => attachCapture('audio')} title="record 2.5s sound clip">{recordingAudio ? 'rec' : 'ear'}</button>
+            <input placeholder="tell GOLEM something (or ask about attached media)" bind:value={chatInput} />
+            <button type="button" class:active={listening} on:click={toggleListen} title="speech to text">{listening ? '...' : 'mic'}</button>
             <button type="button" class:active={voiceOut} on:click={() => voiceOut = !voiceOut} title="speak replies aloud">voice</button>
             <button type="submit">send</button>
           </form>
@@ -276,20 +528,65 @@
       {:else if panel === 'senses'}
         <div class="stack">
           <div class="card">
-            <h3>Observe</h3>
+            <div class="row">
+              <h3 style="margin-right:auto">Registered senses</h3>
+              <button class="mini" on:click={loadSenses}>refresh</button>
+            </div>
+            {#if activeSenses.length === 0}
+              <p class="muted">No built-in, API, or webhook senses active in config. Feed channels via Observe below or external adapters.</p>
+            {:else}
+              <ul class="rows">
+                {#each activeSenses as s}
+                  <li>
+                    <span class="frag"><b>{s.name}</b> <span class="muted">({s.channel})</span></span>
+                    <span class="chip">{s.kind}</span>
+                    <span class="chip" class:cat={!s.trusted}>{s.trusted ? 'trusted' : 'untrusted'}</span>
+                    <span class="grounded">{s.emitted} emitted / {s.dropped} dropped</span>
+                    {#if s.last_error}<span class="edited">{s.last_error}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          <div class="card">
+            <h3>Vision, camera, screen &amp; video</h3>
+            <p class="muted">GOLEM measures pixels, regions, motion, and video audio inside the Go engine.</p>
+            <div class="row">
+              <input type="file" accept="image/*,video/*" on:change={onMediaVision} />
+              <button on:click={() => senseCapture('camera')}>camera frame</button>
+              <button on:click={() => senseCapture('screen')}>screen frame</button>
+            </div>
+            {#if seeThumb}<img class="thumb" src={seeThumb} alt="shown" />{/if}
+            {#if seeCaption}<div class="say">{seeCaption}</div>{/if}
+            {#if seeMotion.length || seeFeatures.length}
+              <div class="chips" style="margin-top:8px">
+                {#each seeMotion as m}<span class="chip motion">{m}</span>{/each}
+                {#each seeFeatures as f}<span class="chip feat">{f}</span>{/each}
+              </div>
+            {/if}
+          </div>
+          <div class="card">
+            <h3>Hearing (audio &amp; microphone)</h3>
+            <p class="muted">GOLEM computes loudness, pitch, harmonicity, timbre, and envelope directly in pure Go DSP.</p>
+            <div class="row">
+              <input type="file" accept="audio/*" on:change={onAudioFile} />
+              <button class:active={recordingAudio} on:click={senseRecordMic}>{recordingAudio ? 'recording...' : 'record 2.5s mic'}</button>
+            </div>
+            {#if hearCaption}<div class="say">{hearCaption}</div>{/if}
+            {#if hearFeatures.length}
+              <div class="chips" style="margin-top:8px">
+                {#each hearFeatures as f}<span class="chip feat">{f}</span>{/each}
+              </div>
+            {/if}
+          </div>
+          <div class="card">
+            <h3>Observe (text channel)</h3>
             <p class="muted">File a grounded moment on a channel, the way a sense feeds one in.</p>
             <div class="row">
               <input class="chan" bind:value={obsChannel} placeholder="channel" />
               <input bind:value={obsText} placeholder="a red door" on:keydown={(e) => e.key === 'Enter' && doObserve()} />
               <button on:click={doObserve}>observe</button>
             </div>
-          </div>
-          <div class="card">
-            <h3>Show an image</h3>
-            <p class="muted">GOLEM measures the pixels itself and answers in its own words.</p>
-            <input type="file" accept="image/*" on:change={onImage} />
-            {#if seeThumb}<img class="thumb" src={seeThumb} alt="shown" />{/if}
-            {#if seeCaption}<div class="say">{seeCaption}</div>{/if}
           </div>
         </div>
 
@@ -442,6 +739,16 @@
             </div>
           </div>
           <div class="card">
+            <h3>Language packs (memory-resident)</h3>
+            <p class="muted">Inspect active tongues or paste a TSV language pack to load into memory with zero Go code changes.</p>
+            <div class="row">
+              <button on:click={doLangList}>list languages</button>
+              <button on:click={doLangLoad}>load pack</button>
+            </div>
+            {#if langListOut}<div class="say">{langListOut}</div>{/if}
+            <textarea style="width:100%;box-sizing:border-box;margin-top:8px" rows="3" bind:value={langPackTSV} placeholder="paste TSV language pack lines here..."></textarea>
+          </div>
+          <div class="card">
             <h3>Retune a constant</h3>
             <p class="muted">Build and test a candidate with one tuning constant changed. Needs your signature; the deploy stays yours.</p>
             <div class="row">
@@ -534,9 +841,20 @@
   .turn.unprompted .text { background: #1a2019; color: #bcd6c6; font-style: italic; }
   .turn.note { align-self: center; max-width: 92%; }
   .turn.note .text { background: none; padding: 2px 0; color: #6b727e; font-size: 11px; font-style: italic; text-align: center; }
-  .composer { display: flex; gap: 6px; padding-top: 10px; border-top: 1px solid #23262d; }
+  .composer { display: flex; gap: 6px; padding-top: 10px; border-top: 1px solid #23262d; align-items: center; }
   .composer input { flex: 1; }
+  .composer input.src { flex: 0 0 96px; font-size: 12px; padding: 7px 8px; }
   .composer select { width: 56px; }
+  .attach-btn { background: #232730; border: 1px solid #343a45; border-radius: 6px; color: #c4c9d2; padding: 7px 10px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+  .attach-btn:hover { background: #2c313b; }
+  .pending-bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 0; }
+  .pending-chip { display: inline-flex; align-items: center; gap: 6px; background: #1e2530; border: 1px solid #303a48; border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+  .mini-thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 3px; }
+  .media-strip { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+  .chat-thumb { max-width: 160px; max-height: 120px; border-radius: 6px; border: 1px solid #2a2e36; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+  .chip.feat { background: #1c2420; color: #84c9a3; font-size: 10px; }
+  .chip.motion { background: #2a2415; color: #e2b341; font-size: 10px; }
 
   input, select, textarea { background: #1b1e24; border: 1px solid #343a45; border-radius: 6px; color: #e6e8ec; padding: 8px 11px; font-size: 14px; font-family: inherit; }
   input:focus, select:focus, textarea:focus { outline: none; border-color: #4ca5e0; }

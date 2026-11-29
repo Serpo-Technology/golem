@@ -15,6 +15,8 @@ import (
 	"golem/internal/grammar"
 	"golem/internal/limbic"
 	"golem/internal/memory"
+	"golem/internal/senses"
+	"golem/wire"
 )
 
 // colourFocusWindow is how long the thing just seen stays in focus for a colour to be
@@ -348,6 +350,10 @@ type sighting struct {
 // the pixels by plain rule, with no word attached yet. ok is false when the bytes are
 // not an image it can decode.
 func (d *Daemon) measure(data []byte) (sighting, bool) {
+	return d.measureChannel("vision", data)
+}
+
+func (d *Daemon) measureChannel(channel string, data []byte) (sighting, bool) {
 	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return sighting{}, false
@@ -364,8 +370,107 @@ func (d *Daemon) measure(data []byte) (sighting, bool) {
 		fg, box, fill = allPixels(px)
 	}
 	c := meanColor(fg)
-	cv := extractVisualDescriptors(px, fg, box, fill, bg, d.lastVisionLum)
+	prevLum := d.lastVisionLum
+	var prevRegions []VisualRegion
+	if tr, ok := d.visionTracks[channel]; ok {
+		if len(tr.lum) > 0 {
+			prevLum = tr.lum
+		}
+		if time.Since(tr.at) <= visionSequenceWindow {
+			prevRegions = tr.regions
+		}
+	}
+	cv := extractVisualDescriptors(px, fg, box, fill, bg, prevLum)
+	if len(prevRegions) > 0 {
+		cv.MotionEvents = trackRegionMotion(prevRegions, cv.Regions)
+	}
 	return sighting{color: c, cell: d.classifyColour(c), shape: shapeWord(box, fill), texture: measureTexture(img), mime: "image/" + format, cv: cv}, true
+}
+
+type seeOutcome struct {
+	FragID       uint64
+	Channel      string
+	Caption      string
+	Recognized   string
+	Features     []string
+	MotionEvents []string
+	Say          string
+	Observe      wire.ObserveResult
+}
+
+// seeFrame perceives one visual frame on channel ("vision", "vision:camera",
+// "vision:screen", "vision:video"), attaching classical CV descriptors,
+// cross-frame motion events, temporal successor links across video/camera
+// frames, and optional host-transduced screen text.
+func (d *Daemon) seeFrame(channel string, data []byte, lang, screenText string) (seeOutcome, bool) {
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "vision"
+	}
+	sight, ok := d.measureChannel(ch, data)
+	if !ok {
+		return seeOutcome{}, false
+	}
+	prevTrack, hasPrev := d.visionTracks[ch]
+	now := time.Now()
+	d.sawCell, d.sawColor, d.sawAt = sight.cell, sight.color, now
+	caption, mime := d.render(sight, lang), sight.mime
+	res := d.process(senses.Observation{Channel: ch, Content: caption, At: now}, true, true)
+	if res.FragmentID == 0 {
+		return seeOutcome{}, false
+	}
+	d.attachVisualFeatures(res.FragmentID, sight)
+	if d.visionTracks == nil {
+		d.visionTracks = map[string]visionTrack{}
+	}
+	if hasPrev && prevTrack.fragID != 0 && prevTrack.fragID != res.FragmentID && now.Sub(prevTrack.at) <= visionSequenceWindow {
+		_ = d.store.LinkRel(prevTrack.fragID, res.FragmentID, memory.RelSuccessor, 0.7)
+	}
+	d.visionTracks[ch] = visionTrack{
+		lum:     sight.cv.LumGrid,
+		regions: sight.cv.Regions,
+		fragID:  res.FragmentID,
+		at:      now,
+	}
+	if d.media != nil {
+		if hash, err := d.media.Put(data); err != nil {
+			fmt.Fprintf(d.out, "media store error: %v\n", err)
+		} else if err := d.store.SetMedia(res.FragmentID, hash, mime); err != nil {
+			fmt.Fprintf(d.out, "media reference error: %v\n", err)
+		}
+	}
+	// If a screen capture also carries deterministic accessibility/OCR text,
+	// encode it beside the visual frame and link them temporally.
+	if st := strings.TrimSpace(screenText); st != "" {
+		textRes := d.process(senses.Observation{Channel: ch + ":text", Content: st, At: now}, true, true)
+		if textRes.FragmentID != 0 {
+			_ = d.store.LinkRel(res.FragmentID, textRes.FragmentID, memory.RelTemporal, 0.8)
+		}
+	}
+	say := "I see " + caption + "."
+	recognized := ""
+	if resembled := d.recognize(caption); len(resembled) > 0 {
+		recognized = resembled[0].Content
+		say += " It looks like " + recognized + "."
+		d.noteFocus(resembled[0])
+	}
+	if len(sight.cv.MotionEvents) > 0 {
+		human := make([]string, len(sight.cv.MotionEvents))
+		for i, ev := range sight.cv.MotionEvents {
+			human[i] = strings.ReplaceAll(ev, "_", " ")
+		}
+		say += " Motion: " + strings.Join(human, ", ") + "."
+	}
+	return seeOutcome{
+		FragID:       res.FragmentID,
+		Channel:      ch,
+		Caption:      caption,
+		Recognized:   recognized,
+		Features:     sight.featureList(),
+		MotionEvents: sight.cv.MotionEvents,
+		Say:          say,
+		Observe:      res,
+	}, true
 }
 
 // measureTexture reads the coarse pattern on a grid finer than colour and shape use, so

@@ -350,6 +350,9 @@ type ChannelsConfig struct {
 	// APISenses lists HTTP/JSON API endpoints polled as labeled sensory
 	// channels (for example: service health checks, metrics, or CI status).
 	APISenses []APISenseConfig `json:"api_senses,omitempty"`
+	// Webhooks lists local HTTP push listeners that turn incoming JSON or text
+	// webhook calls into labeled sensory channels.
+	Webhooks []WebhookSenseConfig `json:"webhooks,omitempty"`
 	// Screen reports the frontmost application as a symbolic stream on the
 	// screen channel (System Events on macOS, the X11 active window on Linux);
 	// a headless host or a container has none.
@@ -367,6 +370,7 @@ type ChannelsConfig struct {
 // sensory channel. Observations route through the normal predictor, calibrator,
 // and UntrustedChannels gates like any other sense.
 type APISenseConfig struct {
+	Name       string            `json:"name,omitempty"`
 	Channel    string            `json:"channel"`
 	URL        string            `json:"url"`
 	Method     string            `json:"method,omitempty"`
@@ -374,6 +378,18 @@ type APISenseConfig struct {
 	Fields     []string          `json:"fields,omitempty"`
 	PollSec    float64           `json:"poll_sec,omitempty"`
 	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	DeltaOnly  bool              `json:"delta_only,omitempty"`
+	Trusted    bool              `json:"trusted,omitempty"`
+}
+
+// WebhookSenseConfig defines one local HTTP push sense listener.
+type WebhookSenseConfig struct {
+	Name    string   `json:"name,omitempty"`
+	Channel string   `json:"channel"`
+	Listen  string   `json:"listen"`
+	Secret  string   `json:"secret,omitempty"`
+	Fields  []string `json:"fields,omitempty"`
+	Trusted bool     `json:"trusted,omitempty"`
 }
 
 func Default() Config {

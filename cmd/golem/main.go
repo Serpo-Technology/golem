@@ -253,22 +253,76 @@ func main() {
 
 	case "see":
 		rest := args[1:]
-		lang := ""
-		for len(rest) >= 2 && rest[0] == "--lang" {
-			lang = rest[1]
-			rest = rest[2:]
+		lang, channel := "", ""
+		for len(rest) >= 2 {
+			switch rest[0] {
+			case "--lang":
+				lang = rest[1]
+				rest = rest[2:]
+			case "--channel":
+				channel = rest[1]
+				rest = rest[2:]
+			default:
+				goto seeDone
+			}
 		}
+	seeDone:
 		if len(rest) < 1 {
-			fail(fmt.Errorf("usage: golem see [--lang <lang>] <imagefile>"))
+			fail(fmt.Errorf("usage: golem see [--lang <lang>] [--channel <ch>] <imagefile>"))
 		}
 		data, err := os.ReadFile(rest[0])
 		if err != nil {
 			fail(err)
 		}
-		resp := call(home, wire.Request{Cmd: "see", Media: data,
+		resp := call(home, wire.Request{Cmd: "see", Channel: channel, Media: data,
 			Mime: mime.TypeByExtension(filepath.Ext(rest[0])), Lang: lang})
 		if resp.Say != "" {
 			fmt.Println(resp.Say)
+		}
+
+	case "hear":
+		rest := args[1:]
+		channel := ""
+		for len(rest) >= 2 && rest[0] == "--channel" {
+			channel = rest[1]
+			rest = rest[2:]
+		}
+		if len(rest) < 1 {
+			fail(fmt.Errorf("usage: golem hear [--channel <ch>] <wavfile>"))
+		}
+		data, err := os.ReadFile(rest[0])
+		if err != nil {
+			fail(err)
+		}
+		m := mime.TypeByExtension(filepath.Ext(rest[0]))
+		if m == "" {
+			m = "audio/wav"
+		}
+		resp := call(home, wire.Request{Cmd: "hear", Channel: channel, Media: data, Mime: m})
+		if resp.Say != "" {
+			fmt.Println(resp.Say)
+		}
+
+	case "senses":
+		resp := call(home, wire.Request{Cmd: "senses"})
+		if len(resp.Senses) == 0 {
+			fmt.Println("no built-in senses active")
+		}
+		for _, s := range resp.Senses {
+			trust := "untrusted"
+			if s.Trusted {
+				trust = "trusted"
+			}
+			state := "stopped"
+			if s.Running {
+				state = "running"
+			}
+			fmt.Printf("%-18s  channel=%-16s  kind=%-11s  %s  %s  emitted=%d dropped=%d",
+				s.Name, s.Channel, s.Kind, trust, state, s.Emitted, s.Dropped)
+			if s.LastError != "" {
+				fmt.Printf("  err=%s", s.LastError)
+			}
+			fmt.Println()
 		}
 
 	case "tell":

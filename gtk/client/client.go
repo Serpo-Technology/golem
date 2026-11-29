@@ -185,6 +185,12 @@ func (c *Client) Dump() ([]*wire.FragmentInfo, []*wire.LinkInfo, error) {
 	return resp.Fragments, resp.Links, err
 }
 
+// Senses returns the live status of every registered sense in the daemon.
+func (c *Client) Senses() ([]*wire.SenseInfo, error) {
+	resp, err := c.call(wire.Request{Cmd: "senses"})
+	return resp.Senses, err
+}
+
 // --- Conversation and perception ---
 
 // Tell speaks to GOLEM: the words become a memory, and the reply is what it
@@ -194,11 +200,37 @@ func (c *Client) Tell(content, lang string) (*wire.Response, error) {
 	return &resp, err
 }
 
+// TellMedia speaks to GOLEM with optional attached visual/audio frames (image,
+// video keyframes + audio track, or audio clip) and optional peer source tag.
+func (c *Client) TellMedia(content, lang, source string, frames []wire.MediaPart) (*wire.Response, error) {
+	resp, err := c.call(wire.Request{Cmd: "tell", Content: content, Lang: lang, Source: source, Frames: frames})
+	return &resp, err
+}
+
 // See shows GOLEM an image: it measures the pixels and answers in its own words,
 // with the moments the sighting recognized.
 func (c *Client) See(media []byte, mime, lang string) (*wire.Response, error) {
 	resp, err := c.call(wire.Request{Cmd: "see", Media: media, Mime: mime, Lang: lang})
 	return &resp, err
+}
+
+// SeeFrames sends one or more visual/audio frames (camera, screen, video + audio)
+// to GOLEM's in-engine perception pipeline.
+func (c *Client) SeeFrames(channel, lang, content string, frames []wire.MediaPart) (*wire.Response, error) {
+	resp, err := c.call(wire.Request{Cmd: "see", Channel: channel, Lang: lang, Content: content, Frames: frames})
+	return &resp, err
+}
+
+// Hear sends raw PCM WAV audio bytes to GOLEM's in-engine hearing sense.
+func (c *Client) Hear(media []byte, mime, channel string) (*wire.Response, error) {
+	resp, err := c.call(wire.Request{Cmd: "hear", Channel: channel, Media: media, Mime: mime})
+	return &resp, err
+}
+
+// Lang runs a memory-resident language pack command ("list", "load", "bootstrap").
+func (c *Client) Lang(arg, content string) (string, error) {
+	resp, err := c.call(wire.Request{Cmd: "lang", Arg: arg, Content: content})
+	return resp.Say, err
 }
 
 // Observe files a grounded fragment on a channel through the perception
