@@ -368,3 +368,45 @@ func TestCompositionalRealizationVariationAndLanguagePack(t *testing.T) {
 		t.Fatalf("basic concept should speak its own name over superordinate, got %q", got)
 	}
 }
+
+func TestRecentImageDoesNotHijackTwoNounIsAOrNamedColourQuestion(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+
+	dog := groundNoun(t, d, "dog")
+	_ = groundNoun(t, d, "cherry")
+	animal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "animal",
+		Template: "abs:en:animal", Category: "noun", Time: now}
+	if _, err := s.Encode(animal); err != nil {
+		t.Fatal(err)
+	}
+	d.nameConceptWord(animal.ID, "animal", "en")
+	if err := s.SetLinkRel(animal.ID, dog.ID, memory.RelGrounds, 0.85); err != nil {
+		t.Fatal(err)
+	}
+	say(t, d, "a cherry is red")
+
+	// Feed a fresh orange image so d.sawAt is within the 15s freshTurn window.
+	orangeImg := synthBoxPNG(64, 64, 0, 0, 64, 64, color.RGBA{235, 130, 20, 255})
+	resp, _, _ := d.handle(wire.Request{
+		Cmd:     "tell",
+		Content: "what colour is it?",
+		Frames:  []wire.MediaPart{{Kind: "image", Channel: "vision", Mime: "image/png", Data: orangeImg}},
+	}, nil)
+	if !resp.OK || !strings.Contains(strings.ToLower(resp.Say), "orange") {
+		t.Fatalf("expected orange reply for attached image, got %q", resp.Say)
+	}
+
+	// Deictic follow-ups still inspect the fresh image.
+	if got := say(t, d, "is this orange?").Say; !strings.HasPrefix(got, "Yes") {
+		t.Fatalf("deictic colour check should still use fresh image, got %q", got)
+	}
+
+	// Non-deictic two-noun is-a and named-topic colour questions must NOT be hijacked by the image.
+	if got := say(t, d, "is a dog an animal").Say; got != "Yes, a dog is an animal." {
+		t.Fatalf("two-noun is-a question was hijacked by recent image: got %q", got)
+	}
+	if got := say(t, d, "what colour is a cherry?").Say; !strings.Contains(strings.ToLower(got), "red") {
+		t.Fatalf("named-topic colour question was hijacked by recent image: got %q", got)
+	}
+}

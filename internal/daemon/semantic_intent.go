@@ -292,7 +292,7 @@ func (d *Daemon) planSemanticPerceptual(frame grammar.Frame, raw string) (string
 
 	// 2. Perceptual attribute questions about the freshly seen image:
 	// "what colour is this?", "what shape is it?", "what texture is this?", "bu ne renk?"
-	if recentSee && (in.hasDeictic || freshTurn) {
+	if recentSee && (in.hasDeictic || in.hasVisual || d.turnHadMedia || (freshTurn && !in.hasOtherNamedTopic(d))) {
 		if in.hasColour {
 			return d.realizePerceptAttribute(in.lang, d.colorWordIn(d.sawSight, in.lang)), true
 		}
@@ -316,7 +316,7 @@ func (d *Daemon) planSemanticPerceptual(frame grammar.Frame, raw string) (string
 
 	// 3. Polar identity / attribute check about fresh media:
 	// "is this a pear?", "is this a fruit?", "is this orange?", "bu bir armut mu?"
-	if recentSee && !in.isWh && (in.hasDeictic || freshTurn) && (in.isCopular || d.hasLeadingCopulaOrTrPolar(in)) {
+	if recentSee && !in.isWh && (in.hasDeictic || in.hasVisual || d.turnHadMedia) && (in.isCopular || d.hasLeadingCopulaOrTrPolar(in)) {
 		if ans, ok := d.planVisualPolarCheck(in); ok {
 			return ans, true
 		}
@@ -372,19 +372,26 @@ func (d *Daemon) hasLeadingCopulaOrTrPolar(in semanticIntent) bool {
 // planVisualPolarCheck answers "is this a pear?", "is this a fruit?", or
 // "is this orange?" against the freshly perceived visual state.
 func (d *Daemon) planVisualPolarCheck(in semanticIntent) (string, bool) {
-	// Extract the candidate predicate noun/adjective (the last non-boilerplate content word).
-	targetWord := ""
-	for i := len(in.tokens) - 1; i >= 0; i-- {
-		t := in.tokens[i]
+	// Extract candidate content words; an explicit two-noun copular question
+	// ("is a dog an animal?") without a deictic or visual cue belongs to planIsA,
+	// not to the recent visual frame.
+	var contentWords []string
+	for _, t := range in.tokens {
 		if clauseBoilerplateWords[t] || visualCueWords[t] || deicticCueWords[t] {
 			continue
 		}
-		targetWord = t
-		break
+		if d.gram.WordClass(in.lang, t) != "" {
+			continue
+		}
+		contentWords = append(contentWords, t)
 	}
-	if targetWord == "" {
+	if len(contentWords) == 0 {
 		return "", false
 	}
+	if !in.hasDeictic && !in.hasVisual && len(contentWords) >= 2 {
+		return "", false
+	}
+	targetWord := contentWords[len(contentWords)-1]
 	// Check measured colour first ("is this orange?" / "is this red?").
 	if cell, ok := d.colourCellForWord(targetWord, in.lang); ok {
 		measured := d.colorWordIn(d.sawSight, in.lang)
