@@ -112,6 +112,10 @@ Usage:
                                   list loaded languages, load a TSV language
                                   pack directly into memory, or bootstrap a
                                   new tongue from a parallel sentence pair
+  golem code [list [pkg] | index <rel-path> | inspect <func> | callers <func> | patch <guard|return|body|synth> <file> <func> ...]
+                                  index Go source into the AST code graph,
+                                  inspect signatures/callees/callers/control flow,
+                                  or stage a verified AST or synthesized patch
   golem propose <cue>             weigh the actions grounded to a cue and
                                   propose one, or ask when it is ambiguous
   golem approve                   approve the pending proposal
@@ -581,6 +585,66 @@ func main() {
 			fmt.Println(resp.Say)
 		default:
 			fail(fmt.Errorf("usage: golem lang [list | load <pack.tsv> | bootstrap <knownLang> <knownUtterance> <newLang> <newUtterance>]"))
+		}
+
+	case "code":
+		if len(args) < 2 || args[1] == "list" {
+			pkg := ""
+			if len(args) >= 3 {
+				pkg = args[2]
+			}
+			resp := call(home, wire.Request{Cmd: "code", Arg: "list", Query: pkg})
+			fmt.Println(resp.Say)
+			return
+		}
+		switch args[1] {
+		case "index":
+			if len(args) != 3 {
+				fail(fmt.Errorf("usage: golem code index <rel-path>"))
+			}
+			req := wire.Request{Cmd: "code", Arg: "index", Query: args[2]}
+			if priv, err := authkey.PrivateFromEnv(); err == nil {
+				if err := wire.SignRequest(priv, &req); err != nil {
+					fail(err)
+				}
+			}
+			resp := call(home, req)
+			fmt.Println(resp.Say)
+		case "inspect":
+			if len(args) != 3 {
+				fail(fmt.Errorf("usage: golem code inspect <func>"))
+			}
+			resp := call(home, wire.Request{Cmd: "code", Arg: "inspect", Query: args[2]})
+			fmt.Println(resp.Say)
+		case "callers":
+			if len(args) != 3 {
+				fail(fmt.Errorf("usage: golem code callers <func>"))
+			}
+			resp := call(home, wire.Request{Cmd: "code", Arg: "callers", Query: args[2]})
+			fmt.Println(resp.Say)
+		case "patch":
+			if len(args) < 6 {
+				fail(fmt.Errorf("usage: golem code patch <guard|return|body|synth> <file> <func> <arg1> [arg2]"))
+			}
+			kind, file, fn := args[2], args[3], args[4]
+			var content string
+			switch kind {
+			case "guard", "return":
+				if len(args) != 7 {
+					fail(fmt.Errorf("usage: golem code patch %s <file> <func> <arg1> <arg2>", kind))
+				}
+				content = fn + "||" + args[5] + "|" + args[6]
+			case "body", "synth":
+				content = fn + "||" + strings.Join(args[5:], " ")
+			default:
+				fail(fmt.Errorf("unknown patch kind %q (expected guard, return, body, or synth)", kind))
+			}
+			req := wire.Request{Cmd: "code", Arg: "patch", Command: kind, Query: file, Content: content}
+			signAuthority(&req)
+			resp := call(home, req)
+			fmt.Println(resp.Say)
+		default:
+			fail(fmt.Errorf("usage: golem code [list [pkg] | index <rel-path> | inspect <func> | callers <func> | patch <guard|return|body|synth> <file> <func> ...]"))
 		}
 
 	case "propose":

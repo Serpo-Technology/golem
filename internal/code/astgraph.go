@@ -413,3 +413,25 @@ func ReplaceReturnExpr(src, funcName, receiver, oldReturn, newReturn string) (st
 	patched := src[:lo] + strings.TrimSpace(newReturn) + src[hi:]
 	return formatAndVerifyGo(patched)
 }
+
+// RenderComputationBody renders a synthesized Computation into clean Go body
+// statements suitable for ReplaceFuncBody. Conditionals emit explicit if/return
+// blocks rather than inline function literals.
+func RenderComputationBody(e *Engine, c Computation) (string, bool) {
+	if c.Cond != nil {
+		left, ok1 := e.ToCode(c.Cond.Left)
+		right, ok2 := e.ToCode(c.Cond.Right)
+		thenCode, ok3 := e.ToCode(c.Cond.Then)
+		elseCode, ok4 := e.ToCode(c.Cond.Else)
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			return "", false
+		}
+		return fmt.Sprintf("if %s %s %s {\n\treturn %s\n}\nreturn %s",
+			left, c.Cond.Cmp, right, thenCode, elseCode), true
+	}
+	expr, ok := e.ToCode(c)
+	if !ok {
+		return "", false
+	}
+	return "return " + expr, true
+}

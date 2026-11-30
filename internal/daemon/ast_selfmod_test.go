@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golem/internal/code"
+	"golem/wire"
 )
 
 func TestIndexGoSourceIntoDurableCodeNodesAndSurviveSleep(t *testing.T) {
@@ -173,5 +175,198 @@ func TestClampPositive(t *testing.T) {
 	)
 	if missRes.Accepted || missRes.Stage != "read" {
 		t.Fatalf("expected missing function refused at stage 'read', got %+v", missRes)
+	}
+}
+
+func TestCodeWireAndDialogueQueries(t *testing.T) {
+	d, _ := testDaemon(t)
+	var logBuf bytes.Buffer
+	d.out = &logBuf
+
+	srcDir := t.TempDir()
+	pkgDir := filepath.Join(srcDir, "ops")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := `package ops
+
+import "fmt"
+
+type Controller struct{}
+
+func formatItem(i int) string {
+	return fmt.Sprintf("item-%d", i)
+}
+
+func (c *Controller) Drain(active int) string {
+	if active <= 0 {
+		return "idle"
+	}
+	for i := 0; i < active; i++ {
+		_ = formatItem(i)
+	}
+	return "drained"
+}
+`
+	if err := os.WriteFile(filepath.Join(pkgDir, "controller.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.cfg.SourcePath = srcDir
+
+	// A peer cannot index arbitrary source paths.
+	d.reqPrincipal = principal{peerSource: "mentor"}
+	if resp := d.handleCode(wire.Request{Cmd: "code", Arg: "index", Query: "ops"}); resp.Error == "" {
+		t.Fatalf("expected peer code index to be refused, got %+v", resp)
+	}
+
+	// Local operator indexes the package into durable KindCodeNode memory.
+	d.reqPrincipal = principal{local: true}
+	idxResp := d.handleCode(wire.Request{Cmd: "code", Arg: "index", Query: "ops"})
+	if !idxResp.OK || !strings.Contains(idxResp.Say, "indexed 2 Go function") {
+		t.Fatalf("unexpected code index response: %+v", idxResp)
+	}
+
+	// List, inspect, and reverse-caller lookup over wire.
+	listResp := d.handleCode(wire.Request{Cmd: "code", Arg: "list", Query: "ops"})
+	if !listResp.OK || !strings.Contains(listResp.Say, "ops.Controller.Drain") || !strings.Contains(listResp.Say, "ops.formatItem") {
+		t.Fatalf("unexpected code list response: %+v", listResp)
+	}
+	inspResp := d.handleCode(wire.Request{Cmd: "code", Arg: "inspect", Query: "Controller.Drain"})
+	if !inspResp.OK || !strings.Contains(inspResp.Say, "ops.formatItem") {
+		t.Fatalf("unexpected code inspect response: %+v", inspResp)
+	}
+	callerResp := d.handleCode(wire.Request{Cmd: "code", Arg: "callers", Query: "formatItem"})
+	if !callerResp.OK || !strings.Contains(callerResp.Say, "ops.Controller.Drain") {
+		t.Fatalf("unexpected code callers response: %+v", callerResp)
+	}
+
+	// Path traversal on index must be refused.
+	if resp := d.handleCode(wire.Request{Cmd: "code", Arg: "index", Query: "../etc"}); resp.Error == "" {
+		t.Fatalf("expected path traversal refusal on code index, got %+v", resp)
+	}
+
+	// Conversational queries read the durable KindCodeNode graph cleanly.
+	if got := say(t, d, "what does Controller.Drain call?").Say; !strings.Contains(got, "ops.formatItem") {
+		t.Fatalf("expected callee answer in dialogue, got %q", got)
+	}
+	if got := say(t, d, "who calls formatItem?").Say; !strings.Contains(got, "ops.Controller.Drain") {
+		t.Fatalf("expected caller answer in dialogue, got %q", got)
+	}
+	if got := say(t, d, "inspect function formatItem").Say; !strings.Contains(got, "fmt.Sprintf") {
+		t.Fatalf("expected inspect answer in dialogue, got %q", got)
+	}
+	if got := say(t, d, "list indexed functions").Say; !strings.Contains(got, "ops.Controller.Drain") {
+		t.Fatalf("expected indexed function list in dialogue, got %q", got)
+	}
+	// Non-code conversational query must not be hijacked by planCodeQuery.
+	if ans, ok := d.planCodeQuery("who calls the dog?"); ok {
+		t.Fatalf("ordinary question must not match planCodeQuery, got %q", ans)
+	}
+}
+
+func TestCodePatchSynthesizesAndStagesVerifiedCandidate(t *testing.T) {
+	d, _ := testDaemon(t)
+	var logBuf bytes.Buffer
+	d.out = &logBuf
+	d.home = t.TempDir()
+
+	srcDir := t.TempDir()
+	goMod := "module synthapp\n\ngo 1.23\n"
+	mainGo := `package main
+
+import "fmt"
+
+func AbsVal(n int) int {
+	return n
+}
+
+func Total(xs []int) int {
+	return 0
+}
+
+func Doubled(xs []int) []int {
+	return nil
+}
+
+func main() {
+	fmt.Println(AbsVal(-3), Total([]int{1, 2}), Doubled([]int{2, 3}))
+}
+`
+	mainTest := `package main
+
+import "testing"
+
+func TestAbsVal(t *testing.T) {
+	for _, tc := range [][2]int{{-5, 5}, {-1, 1}, {0, 0}, {4, 4}} {
+		if got := AbsVal(tc[0]); got != tc[1] {
+			t.Fatalf("AbsVal(%d) = %d, want %d", tc[0], got, tc[1])
+		}
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main_test.go"), []byte(mainTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.cfg.RuntimeEnabled = true
+	d.cfg.SourcePath = srcDir
+	d.cfg.MainPackage = "."
+
+	// Verify synthesis across all three Go signatures: conditional int->int,
+	// list fold []int->int, and list transform []int->[]int.
+	absBody, err := d.SynthesizeFuncBody(mainGo, "AbsVal", "", "-4=4,-1=1,2=2,5=5")
+	if err != nil || !strings.Contains(absBody, "if ") {
+		t.Fatalf("SynthesizeFuncBody(AbsVal) = (%q, %v)", absBody, err)
+	}
+	sumBody, err := d.SynthesizeFuncBody(mainGo, "Total", "", "[1,2,3]=6;[4,5]=9")
+	if err != nil || !strings.Contains(sumBody, "range xs") {
+		t.Fatalf("SynthesizeFuncBody(Total) = (%q, %v)", sumBody, err)
+	}
+	dblBody, err := d.SynthesizeFuncBody(mainGo, "Doubled", "", "[1,2,3]=[2,4,6];[0,4]=[0,8]")
+	if err != nil || !strings.Contains(dblBody, "range xs") {
+		t.Fatalf("SynthesizeFuncBody(Doubled) = (%q, %v)", dblBody, err)
+	}
+
+	// Patch requires architect signature: unsigned local or peer is refused.
+	d.reqPrincipal = principal{local: true}
+	if resp := d.handleCode(wire.Request{
+		Cmd: "code", Arg: "patch", Command: "synth", Query: "main.go",
+		Content: "AbsVal||-4=4,-1=1,2=2,5=5",
+	}); resp.Error == "" {
+		t.Fatalf("expected unsigned code patch to be refused, got %+v", resp)
+	}
+
+	// Architect-signed synthesized patch compiles, passes TestAbsVal in an isolated
+	// copy, and stages a candidate binary without touching main.go.
+	d.reqPrincipal = principal{architectSigned: true, sigFingerprint: "testarch"}
+	resp := d.handleCode(wire.Request{
+		Cmd: "code", Arg: "patch", Command: "synth", Query: "main.go",
+		Content: "AbsVal||-4=4,-1=1,2=2,5=5",
+	})
+	if !resp.OK || !strings.Contains(resp.Say, "building and testing a candidate patch") {
+		t.Fatalf("expected async build start for synth patch, got %+v", resp)
+	}
+	select {
+	case ev := <-d.execDone:
+		delete(d.running, ev.id)
+		ev.finish(ev.ran, ev.ok, ev.outcome)
+		if !ev.ok {
+			t.Fatalf("synthesized AbsVal patch failed isolated build/test: %s", logBuf.String())
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("timed out waiting for async synthesized patch build")
+	}
+	cand := filepath.Join(d.home, "stage", operatorCandidate)
+	if _, err := os.Stat(cand); err != nil {
+		t.Fatalf("expected staged candidate binary at %s: %v", cand, err)
+	}
+	afterOrig, _ := os.ReadFile(filepath.Join(srcDir, "main.go"))
+	if string(afterOrig) != mainGo {
+		t.Fatal("original main.go must remain untouched after handleCode patch")
 	}
 }

@@ -1225,6 +1225,12 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 		return ans, nil
 	}
 
+	// Natural queries over Go functions persisted in the KindCodeNode graph
+	// ("inspect function X", "what does X call?", "who calls X?").
+	if ans, ok := d.planCodeQuery(raw); ok {
+		return ans, nil
+	}
+
 	// "Who chased what the dog chased": a nested question, the inner clause resolved
 	// first and its answer fed into the outer, composing two relational hops.
 	if ans, ok := d.planMultiHop(frame, raw); ok {

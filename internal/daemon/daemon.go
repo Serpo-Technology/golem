@@ -3590,6 +3590,9 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 			return wire.Response{Error: fmt.Sprintf("unknown lang subcommand %q (expected list, load, or bootstrap)", req.Arg)}, false, false
 		}
 
+	case "code":
+		return d.handleCode(req), false, false
+
 	case "propose":
 		if req.Content == "" {
 			return wire.Response{Error: "propose needs a cue"}, false, false
