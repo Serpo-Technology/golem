@@ -52,3 +52,5 @@ qualities-abstract
 relations-deep
 thing-over-things
 rungs-remaining
+open-domain-bilingual
+world-latin

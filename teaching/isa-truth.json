@@ -1447,6 +1447,7 @@
     "weapon"
    ],
    "a bare face urals": [
+    "landform",
     "mountain",
     "urals"
    ],
@@ -1456,6 +1457,7 @@
    ],
    "a barren face kilimanjaro": [
     "kilimanjaro",
+    "landform",
     "mountain"
    ],
    "a beaded evening purse": [
@@ -1672,6 +1674,7 @@
     "thing"
    ],
    "a braided bend yangtze": [
+    "landform",
     "river",
     "yangtze"
    ],
@@ -1817,6 +1820,7 @@
     "thing"
    ],
    "a brisk current tiber": [
+    "landform",
     "river",
     "tiber"
    ],
@@ -2075,6 +2079,7 @@
    ],
    "a craggy summit andes": [
     "andes",
+    "landform",
     "mountain"
    ],
    "a crisp glittering frost": [
@@ -2558,11 +2563,13 @@
     "thing"
    ],
    "a glassy channel rhine": [
+    "landform",
     "rhine",
     "river"
    ],
    "a glassy horizon baltic": [
     "baltic",
+    "landform",
     "sea"
    ],
    "a gleaming harbour lyon": [
@@ -2936,6 +2943,7 @@
    ],
    "a jagged ridge everest": [
     "everest",
+    "landform",
     "mountain"
    ],
    "a jeweled golden goblet": [
@@ -3085,6 +3093,7 @@
    ],
    "a lofty ridge fuji": [
     "fuji",
+    "landform",
     "mountain"
    ],
    "a long arched viaduct": [
@@ -3308,6 +3317,7 @@
    ],
    "a muddy current amazon": [
     "amazon",
+    "landform",
     "river"
    ],
    "a muddy leather football": [
@@ -3699,6 +3709,7 @@
    ],
    "a reedy current danube": [
     "danube",
+    "landform",
     "river"
    ],
    "a regal crowned queen": [
@@ -3714,6 +3725,7 @@
    ],
    "a restless swell atlantic": [
     "atlantic",
+    "landform",
     "sea"
    ],
    "a rich green emerald": [
@@ -3946,6 +3958,7 @@
    ],
    "a rugged summit atlas": [
     "atlas",
+    "landform",
     "mountain"
    ],
    "a russet capped acorn": [
@@ -3985,6 +3998,7 @@
     "thing"
    ],
    "a salty expanse mediterranean": [
+    "landform",
     "mediterranean",
     "sea"
    ],
@@ -4053,6 +4067,7 @@
     "thing"
    ],
    "a shallow bend seine": [
+    "landform",
     "river",
     "seine"
    ],
@@ -4197,6 +4212,7 @@
    ],
    "a silted bank ganges": [
     "ganges",
+    "landform",
     "river"
    ],
    "a silver darting herring": [
@@ -4370,6 +4386,7 @@
     "thing"
    ],
    "a sluggish channel volga": [
+    "landform",
     "river",
     "volga"
    ],
@@ -4630,6 +4647,7 @@
    ],
    "a snowcapped slope alps": [
     "alps",
+    "landform",
     "mountain"
    ],
    "a soft blue beret": [
@@ -4836,6 +4854,7 @@
    ],
    "a steep slope elbrus": [
     "elbrus",
+    "landform",
     "mountain"
    ],
    "a stern armored soldier": [
@@ -4860,6 +4879,7 @@
     "toy"
    ],
    "a stormy tide pacific": [
+    "landform",
     "pacific",
     "sea"
    ],
@@ -5000,6 +5020,7 @@
     "thing"
    ],
    "a swift channel nile": [
+    "landform",
     "nile",
     "river"
    ],
@@ -5335,6 +5356,7 @@
    ],
    "a turbid bank ebro": [
     "ebro",
+    "landform",
     "river"
    ],
    "a turning stone mill": [
@@ -5578,6 +5600,7 @@
     "thing"
    ],
    "a wide bend mississippi": [
+    "landform",
     "mississippi",
     "river"
    ],
@@ -5624,6 +5647,7 @@
     "vessel"
    ],
    "a winding bank thames": [
+    "landform",
     "river",
     "thames"
    ],
@@ -5765,6 +5789,7 @@
    ],
    "an icy reach caspian": [
     "caspian",
+    "landform",
     "sea"
    ],
    "an old carved lute": [
@@ -5801,6 +5826,7 @@
    ],
    "an open brine arctic": [
     "arctic",
+    "landform",
     "sea"
    ],
    "an open quarter istanbul": [
@@ -5832,6 +5858,179 @@
     "thing"
    ]
   },
+  "la": {
+   "a ashen sleek shark": [
+    "piscis",
+    "squala"
+   ],
+   "a black cawing crow": [
+    "avis",
+    "corvus"
+   ],
+   "a blazing yellow sun": [
+    "sol"
+   ],
+   "a blue small violet": [
+    "flos",
+    "viola"
+   ],
+   "a bright skipping girl": [
+    "homo",
+    "puella"
+   ],
+   "a brown farm cow": [
+    "vacca"
+   ],
+   "a brown owl": [
+    "avis",
+    "noctua"
+   ],
+   "a cheerful running boy": [
+    "homo",
+    "puer"
+   ],
+   "a clear chilled water": [
+    "aqua"
+   ],
+   "a cluttered writing desk": [
+    "mensa"
+   ],
+   "a cozy red house": [
+    "casa"
+   ],
+   "a golden lion": [
+    "animal",
+    "leo"
+   ],
+   "a gray rabbit": [
+    "cuniculus"
+   ],
+   "a gray wolf": [
+    "animal",
+    "lupus"
+   ],
+   "a green frog": [
+    "animal",
+    "rana"
+   ],
+   "a large black bear": [
+    "animal",
+    "ursus"
+   ],
+   "a large blue tuna": [
+    "piscis",
+    "thunnus"
+   ],
+   "a large brown eagle": [
+    "aquila",
+    "avis"
+   ],
+   "a large brown horse": [
+    "animal",
+    "equus"
+   ],
+   "a pale round luna": [
+    "luna"
+   ],
+   "a pink farm pig": [
+    "porcus"
+   ],
+   "a proud crowned king": [
+    "homo",
+    "rex"
+   ],
+   "a purple grape": [
+    "cibus",
+    "uva"
+   ],
+   "a purple tall lily": [
+    "flos",
+    "lilium"
+   ],
+   "a red apple": [
+    "cibus",
+    "malum"
+   ],
+   "a red garden rose": [
+    "flos",
+    "rosa"
+   ],
+   "a regal crowned queen": [
+    "homo",
+    "natat",
+    "regina",
+    "volat"
+   ],
+   "a silver swimming salmon": [
+    "piscis",
+    "salmo"
+   ],
+   "a small black cat": [
+    "animal",
+    "felis"
+   ],
+   "a small brown dog": [
+    "animal",
+    "canis"
+   ],
+   "a small gray mouse": [
+    "mus"
+   ],
+   "a small red fox": [
+    "vulpes"
+   ],
+   "a small shiny sardine": [
+    "piscis",
+    "sardina"
+   ],
+   "a smiling near friend": [
+    "amicus"
+   ],
+   "a spotted deer": [
+    "animal",
+    "cervus"
+   ],
+   "a square wooden case": [
+    "arca"
+   ],
+   "a tall calm father": [
+    "homo",
+    "pater"
+   ],
+   "a tall white grass": [
+    "herba"
+   ],
+   "a thick blue book": [
+    "liber"
+   ],
+   "a warm crusty bread": [
+    "cibus",
+    "panis"
+   ],
+   "a warm smiling mother": [
+    "homo",
+    "mater"
+   ],
+   "a white egg": [
+    "cibus",
+    "ovum"
+   ],
+   "a white farm duck": [
+    "anas",
+    "avis"
+   ],
+   "a woolly brown goat": [
+    "capra"
+   ],
+   "a yellow cheese wedge": [
+    "caseus",
+    "cibus"
+   ],
+   "a yellow tall tulip": [
+    "flos",
+    "tulipa"
+   ]
+  },
   "tr": {
    "a armed downy octopus": [
     "ahtapot"
@@ -5843,6 +6042,7 @@
     "e\u015fek"
    ],
    "a ashen sleek shark": [
+    "bal\u0131k",
     "k\u00f6pekbal\u0131\u011f\u0131"
    ],
    "a banded iron chest": [
@@ -5879,6 +6079,7 @@
     "bacak"
    ],
    "a big blue truck": [
+    "ara\u00e7",
     "kamyon"
    ],
    "a big red barn": [
@@ -5888,9 +6089,11 @@
     "sinek"
    ],
    "a black cawing crow": [
-    "karga"
+    "karga",
+    "ku\u015f"
    ],
    "a black cordless drill": [
+    "alet",
     "matkap"
    ],
    "a black diving submarine": [
@@ -5976,6 +6179,7 @@
     "ak\u00e7aa\u011fa\u00e7"
    ],
    "a broad iron axe": [
+    "alet",
     "balta"
    ],
    "a broad muscular smith": [
@@ -5998,7 +6202,8 @@
    ],
    "a brown owl": [
     "bayku\u015f",
-    "hayvan"
+    "hayvan",
+    "ku\u015f"
    ],
    "a brown wooden drum": [
     "davul"
@@ -6013,9 +6218,11 @@
     "a\u015f\u00e7\u0131"
    ],
    "a calm careful doctor": [
-    "doktor"
+    "doktor",
+    "insan"
    ],
    "a cheerful running boy": [
+    "insan",
     "o\u011flan"
    ],
    "a chipped ceramic plate": [
@@ -6039,6 +6246,9 @@
    "a clear shiny quartz": [
     "kuvars"
    ],
+   "a cluttered writing desk": [
+    "masa"
+   ],
    "a coiled brass horn": [
     "korno"
    ],
@@ -6049,6 +6259,7 @@
     "kazak"
    ],
    "a cozy red house": [
+    "bina",
     "ev"
    ],
    "a crisp glittering frost": [
@@ -6109,6 +6320,7 @@
     "tencere"
    ],
    "a domed blue mosque": [
+    "bina",
     "cami"
    ],
    "a downy rosy worm": [
@@ -6216,12 +6428,14 @@
    ],
    "a golden lion": [
     "aslan",
-    "hayvan"
+    "hayvan",
+    "memeli"
    ],
    "a golden ripe wheat": [
     "bu\u011fday"
    ],
    "a grand royal palace": [
+    "bina",
     "saray"
    ],
    "a gray drawstring hood": [
@@ -6239,7 +6453,8 @@
    ],
    "a gray wolf": [
     "hayvan",
-    "kurt"
+    "kurt",
+    "memeli"
    ],
    "a gray woolen trousers": [
     "pantolon"
@@ -6327,6 +6542,7 @@
     "tokmak"
    ],
    "a heavy steel hammer": [
+    "alet",
     "\u00e7eki\u00e7"
    ],
    "a hooked swift falcon": [
@@ -6348,6 +6564,7 @@
     "kazan"
    ],
    "a huge steel ship": [
+    "ara\u00e7",
     "gemi"
    ],
    "a huge wooden catapult": [
@@ -6385,37 +6602,44 @@
     "kamyon"
    ],
    "a large blue tuna": [
+    "bal\u0131k",
     "tonbal\u0131\u011f\u0131"
    ],
    "a large brown cello": [
     "\u00e7ello"
    ],
    "a large brown eagle": [
-    "kartal"
+    "kartal",
+    "ku\u015f"
    ],
    "a large brown horse": [
     "at",
-    "hayvan"
+    "hayvan",
+    "memeli"
    ],
    "a large elegant mansion": [
     "konak"
    ],
    "a large gray elephant": [
-    "fil"
+    "fil",
+    "memeli"
    ],
    "a large gray whale": [
-    "balina"
+    "balina",
+    "memeli"
    ],
    "a large green crocodile": [
     "timsah"
    ],
    "a large speckled cod": [
+    "bal\u0131k",
     "morina"
    ],
    "a large stone castle": [
     "kale"
    ],
    "a large white plane": [
+    "ara\u00e7",
     "u\u00e7ak"
    ],
    "a leafy tossed salad": [
@@ -6440,7 +6664,25 @@
     "y\u0131lan"
    ],
    "a long metal rake": [
-    "t\u0131rm\u0131k"
+    "alet",
+    "havlad\u0131",
+    "havlamaz",
+    "ko\u015ftu",
+    "k\u00fckredi",
+    "miyavlad\u0131",
+    "miyavlamaz",
+    "t\u0131rm\u0131k",
+    "t\u0131slad\u0131",
+    "uyudu",
+    "u\u00e7maz",
+    "u\u00e7tu",
+    "vaklad\u0131",
+    "v\u0131z\u0131ldad\u0131",
+    "y\u00fcr\u00fcd\u00fc",
+    "y\u00fcr\u00fcmez",
+    "y\u00fczd\u00fc",
+    "z\u0131plad\u0131",
+    "\u00f6tt\u00fc"
    ],
    "a long orange carrot": [
     "havu\u00e7",
@@ -6464,6 +6706,9 @@
    "a long steel lever": [
     "kald\u0131ra\u00e7"
    ],
+   "a long stone bench": [
+    "bank"
+   ],
    "a long stone trough": [
     "yalak"
    ],
@@ -6471,6 +6716,7 @@
     "atk\u0131"
    ],
    "a long wooden shovel": [
+    "alet",
     "k\u00fcrek"
    ],
    "a long wooden spear": [
@@ -6480,6 +6726,7 @@
     "palto"
    ],
    "a long yellow bus": [
+    "ara\u00e7",
     "otob\u00fcs"
    ],
    "a long-legged tall ostrich": [
@@ -6555,6 +6802,7 @@
     "yerf\u0131st\u0131\u011f\u0131"
    ],
    "a patient standing teacher": [
+    "insan",
     "\u00f6\u011fretmen"
    ],
    "a perforated metal colander": [
@@ -6600,6 +6848,7 @@
     "pelikan"
    ],
    "a proud crowned king": [
+    "insan",
     "kral"
    ],
    "a puffy white cloud": [
@@ -6613,6 +6862,7 @@
     "patl\u0131can"
    ],
    "a purple round grape": [
+    "meyve",
     "\u00fcz\u00fcm"
    ],
    "a purple tall lily": [
@@ -6642,10 +6892,12 @@
     "g\u00fcl"
    ],
    "a red juicy strawberry": [
+    "meyve",
     "\u00e7ilek"
    ],
    "a red racing car": [
-    "araba"
+    "araba",
+    "ara\u00e7"
    ],
    "a red robin": [
     "nak\u0131\u015f"
@@ -6663,6 +6915,7 @@
     "anahtar"
    ],
    "a red two-wheeled bicycle": [
+    "ara\u00e7",
     "bisiklet"
    ],
    "a red wild poppy": [
@@ -6713,6 +6966,9 @@
    "a round clay pot": [
     "tencere"
    ],
+   "a round copper coin": [
+    "sikke"
+   ],
    "a round handheld magnifier": [
     "b\u00fcy\u00fcte\u00e7"
    ],
@@ -6723,7 +6979,8 @@
     "inci"
    ],
    "a round red apple": [
-    "elma"
+    "elma",
+    "meyve"
    ],
    "a round red bead": [
     "boncuk"
@@ -6807,7 +7064,8 @@
     "testere"
    ],
    "a sharp-eyed russet hawk": [
-    "atmaca"
+    "atmaca",
+    "ku\u015f"
    ],
    "a shiny black grand piano": [
     "piyano"
@@ -6856,6 +7114,7 @@
     "u\u00e7ak"
    ],
    "a silver swimming salmon": [
+    "bal\u0131k",
     "somon"
    ],
    "a silver wrist watch": [
@@ -6917,7 +7176,8 @@
    ],
    "a small black cat": [
     "hayvan",
-    "kedi"
+    "kedi",
+    "memeli"
    ],
    "a small blue jay": [
     "alakarga",
@@ -6931,7 +7191,8 @@
    ],
    "a small brown dog": [
     "hayvan",
-    "k\u00f6pek"
+    "k\u00f6pek",
+    "memeli"
    ],
    "a small brown gecko": [
     "geko"
@@ -6940,6 +7201,7 @@
     "maymun"
    ],
    "a small brown sparrow": [
+    "ku\u015f",
     "ser\u00e7e"
    ],
    "a small brown squirrel": [
@@ -6971,6 +7233,7 @@
     "kiraz"
    ],
    "a small red fox": [
+    "memeli",
     "tilki"
    ],
    "a small round ear": [
@@ -6980,6 +7243,7 @@
     "yarasa"
    ],
    "a small shiny sardine": [
+    "bal\u0131k",
     "hayvan",
     "sardalya"
    ],
@@ -7162,7 +7426,8 @@
     "ev"
    ],
    "a tall calm father": [
-    "baba"
+    "baba",
+    "insan"
    ],
    "a tall carved obelisk": [
     "dikilita\u015f"
@@ -7180,6 +7445,7 @@
     "arp"
    ],
    "a tall gray castle": [
+    "bina",
     "kale"
    ],
    "a tall green elm": [
@@ -7200,6 +7466,9 @@
    ],
    "a tall spotted giraffe": [
     "z\u00fcrafa"
+   ],
+   "a tall striped lighthouse": [
+    "fener"
    ],
    "a tall white rocket": [
     "roket"
@@ -7292,7 +7561,8 @@
     "viyola"
    ],
    "a warm smiling mother": [
-    "anne"
+    "anne",
+    "insan"
    ],
    "a warm wool coat": [
     "palto"
@@ -7329,6 +7599,7 @@
     "yumurta"
    ],
    "a white farm duck": [
+    "ku\u015f",
     "\u00f6rdek"
    ],
    "a white frilly blouse": [
@@ -7342,6 +7613,9 @@
    ],
    "a white slender birch": [
     "hu\u015f"
+   ],
+   "a white spinning windmill": [
+    "yelde\u011firmeni"
    ],
    "a wide digging shovel": [
     "k\u00fcrek"
@@ -7388,6 +7662,7 @@
     "yiyecek"
    ],
    "a yellow curved banana": [
+    "meyve",
     "muz"
    ],
    "a yellow handled screwdriver": [
@@ -7397,7 +7672,8 @@
     "otob\u00fcs"
    ],
    "a yellow soft pear": [
-    "armut"
+    "armut",
+    "meyve"
    ],
    "a yellow sour lemon": [
     "limon"
@@ -7406,12 +7682,14 @@
     "lale"
    ],
    "an ancient columned temple": [
+    "bina",
     "tap\u0131nak"
    ],
    "an old carved lute": [
     "ut"
    ],
    "an old white church": [
+    "bina",
     "kilise"
    ],
    "an orange carrot": [

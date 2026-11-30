@@ -39,10 +39,13 @@ nap()  { log "(nap: consolidate)"; $GOLEM sleep >/dev/null 2>&1; sleep "${BLOCKG
 # the place names gained nothing. The name is said on every showing and the kind only on the
 # last three, so the kind gains its company without ever outweighing the name.
 show() {
-  local cap=$1 name=$2 kind=$3 i
+  local cap=$1 name=$2 kind=$3 super=${4:-} i
   sleep $PAUSE
   for i in 1 2 3; do fobs "$cap"; sayw "$name"; done
-  for i in 4 5 6; do fobs "$cap"; sayw "$name"; sayw "$kind"; done
+  for i in 4 5 6; do
+    fobs "$cap"; sayw "$name"; sayw "$kind"
+    [ -n "$super" ] && sayw "$super"
+  done
 }
 
 $GOLEM status >/dev/null 2>&1 || { log "daemon unreachable at $GOLEM"; exit 1 }
@@ -77,38 +80,38 @@ show "a tidy rooftop saintpetersburg" "saintpetersburg" "city"
 show "a noisy market geneva" "geneva" "city"
 
 log "=== river ==="
-show "a swift channel nile" "nile" "river"
-show "a muddy current amazon" "amazon" "river"
-show "a winding bank thames" "thames" "river"
-show "a shallow bend seine" "seine" "river"
-show "a glassy channel rhine" "rhine" "river"
-show "a reedy current danube" "danube" "river"
+show "a swift channel nile" "nile" "river" "landform"
+show "a muddy current amazon" "amazon" "river" "landform"
+show "a winding bank thames" "thames" "river" "landform"
+show "a shallow bend seine" "seine" "river" "landform"
+show "a glassy channel rhine" "rhine" "river" "landform"
+show "a reedy current danube" "danube" "river" "landform"
 nap
-show "a silted bank ganges" "ganges" "river"
-show "a braided bend yangtze" "yangtze" "river"
-show "a sluggish channel volga" "volga" "river"
-show "a brisk current tiber" "tiber" "river"
-show "a turbid bank ebro" "ebro" "river"
-show "a wide bend mississippi" "mississippi" "river"
+show "a silted bank ganges" "ganges" "river" "landform"
+show "a braided bend yangtze" "yangtze" "river" "landform"
+show "a sluggish channel volga" "volga" "river" "landform"
+show "a brisk current tiber" "tiber" "river" "landform"
+show "a turbid bank ebro" "ebro" "river" "landform"
+show "a wide bend mississippi" "mississippi" "river" "landform"
 
 log "=== mountain ==="
-show "a jagged ridge everest" "everest" "mountain"
-show "a snowcapped slope alps" "alps" "mountain"
-show "a craggy summit andes" "andes" "mountain"
-show "a barren face kilimanjaro" "kilimanjaro" "mountain"
+show "a jagged ridge everest" "everest" "mountain" "landform"
+show "a snowcapped slope alps" "alps" "mountain" "landform"
+show "a craggy summit andes" "andes" "mountain" "landform"
+show "a barren face kilimanjaro" "kilimanjaro" "mountain" "landform"
 nap
-show "a lofty ridge fuji" "fuji" "mountain"
-show "a steep slope elbrus" "elbrus" "mountain"
-show "a rugged summit atlas" "atlas" "mountain"
-show "a bare face urals" "urals" "mountain"
+show "a lofty ridge fuji" "fuji" "mountain" "landform"
+show "a steep slope elbrus" "elbrus" "mountain" "landform"
+show "a rugged summit atlas" "atlas" "mountain" "landform"
+show "a bare face urals" "urals" "mountain" "landform"
 
 log "=== sea ==="
-show "a restless swell atlantic" "atlantic" "sea"
-show "a stormy tide pacific" "pacific" "sea"
-show "a salty expanse mediterranean" "mediterranean" "sea"
-show "a glassy horizon baltic" "baltic" "sea"
-show "an icy reach caspian" "caspian" "sea"
-show "an open brine arctic" "arctic" "sea"
+show "a restless swell atlantic" "atlantic" "sea" "landform"
+show "a stormy tide pacific" "pacific" "sea" "landform"
+show "a salty expanse mediterranean" "mediterranean" "sea" "landform"
+show "a glassy horizon baltic" "baltic" "sea" "landform"
+show "an icy reach caspian" "caspian" "sea" "landform"
+show "an open brine arctic" "arctic" "sea" "landform"
 nap
 nap
 
