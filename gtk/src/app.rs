@@ -56,8 +56,11 @@ struct ChatTurn {
     from_user: bool,
     text: String,
     unprompted: bool,
+    is_question: bool,
     note: bool,
+    is_error: bool,
     attachments: Vec<String>,
+    image_paths: Vec<std::path::PathBuf>,
     features: Vec<String>,
     motion: Vec<String>,
 }
@@ -343,12 +346,18 @@ impl GolemApp {
                         .map(|t| t.elapsed() < Duration::from_secs(3))
                         .unwrap_or(false);
                 if !is_echo {
+                    let is_q = fresh.ends_with('?')
+                        || fresh.contains("Tell me, if you know")
+                        || fresh.to_lowercase().starts_with("what is ");
                     self.push_turn(ChatTurn {
                         from_user: false,
                         text: fresh.clone(),
                         unprompted: true,
+                        is_question: is_q,
                         note: false,
+                        is_error: false,
                         attachments: Vec::new(),
+                        image_paths: Vec::new(),
                         features: Vec::new(),
                         motion: Vec::new(),
                     });
@@ -443,6 +452,11 @@ impl GolemApp {
             .update(cx, |st, cx| st.set_value("", window, cx));
 
         let att_names: Vec<String> = atts.iter().map(|a| a.name.clone()).collect();
+        let img_paths: Vec<std::path::PathBuf> = atts
+            .iter()
+            .filter(|a| a.kind == "image")
+            .filter_map(|a| a.path.clone())
+            .collect();
         let mut frames = Vec::new();
         for a in atts {
             frames.extend(a.parts);
@@ -456,8 +470,11 @@ impl GolemApp {
                 text.clone()
             },
             unprompted: false,
+            is_question: false,
             note: false,
+            is_error: false,
             attachments: att_names,
+            image_paths: img_paths,
             features: Vec::new(),
             motion: Vec::new(),
         });
@@ -501,8 +518,11 @@ impl GolemApp {
                                 from_user: false,
                                 text: say.clone(),
                                 unprompted: false,
+                                is_question: false,
                                 note: false,
+                                is_error: false,
                                 attachments: Vec::new(),
+                                image_paths: Vec::new(),
                                 features,
                                 motion,
                             });
@@ -525,8 +545,11 @@ impl GolemApp {
                                 from_user: false,
                                 text: msg,
                                 unprompted: false,
+                                is_question: false,
                                 note: true,
+                                is_error: false,
                                 attachments: Vec::new(),
+                                image_paths: Vec::new(),
                                 features,
                                 motion,
                             });
@@ -534,7 +557,19 @@ impl GolemApp {
                         app.refresh_status(cx);
                     }
                     Err(err) => {
-                        app.banner_error = Some(err);
+                        app.banner_error = Some(err.clone());
+                        app.push_turn(ChatTurn {
+                            from_user: false,
+                            text: format!("Could not process turn: {err}"),
+                            unprompted: false,
+                            is_question: false,
+                            note: true,
+                            is_error: true,
+                            attachments: Vec::new(),
+                            image_paths: Vec::new(),
+                            features: Vec::new(),
+                            motion: Vec::new(),
+                        });
                     }
                 }
                 cx.notify();
@@ -1751,7 +1786,11 @@ impl GolemApp {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(theme.muted_foreground)
+                                                .text_color(if turn.is_error {
+                                                    theme.danger
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
                                                 .child(turn.text.clone()),
                                         )
                                         .into_any_element();
@@ -1772,6 +1811,20 @@ impl GolemApp {
                                                 .flex()
                                                 .flex_col()
                                                 .gap_1p5()
+                                                .when(!turn.image_paths.is_empty(), |el| {
+                                                    el.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_wrap()
+                                                            .gap_2()
+                                                            .children(turn.image_paths.iter().map(|p| {
+                                                                img(p.clone())
+                                                                    .max_w(px(220.0))
+                                                                    .max_h(px(160.0))
+                                                                    .rounded_lg()
+                                                            })),
+                                                    )
+                                                })
                                                 .when(!turn.attachments.is_empty(), |el| {
                                                     el.child(
                                                         div()
@@ -1793,7 +1846,6 @@ impl GolemApp {
                                         )
                                         .into_any_element()
                                 } else {
-                                    let reply_prompt = turn.text.clone();
                                     div()
                                         .w_full()
                                         .flex()
@@ -1816,6 +1868,7 @@ impl GolemApp {
                                                 .flex_1()
                                                 .flex()
                                                 .flex_col()
+                                                .items_start()
                                                 .gap_1p5()
                                                 .child(
                                                     div()
@@ -1829,14 +1882,21 @@ impl GolemApp {
                                                                 .text_color(theme.muted_foreground)
                                                                 .child("GOLEM"),
                                                         )
-                                                        .when(turn.unprompted, |el| {
-                                                            el.child(Tag::secondary().small().child("curiosity"))
+                                                        .when(turn.unprompted && turn.is_question, |el| {
+                                                            el.child(Tag::info().small().child("curiosity"))
+                                                        })
+                                                        .when(turn.unprompted && !turn.is_question, |el| {
+                                                            el.child(Tag::secondary().small().child("thought"))
                                                         }),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_sm()
-                                                        .text_color(theme.foreground)
+                                                        .text_color(if turn.unprompted && !turn.is_question {
+                                                            theme.muted_foreground
+                                                        } else {
+                                                            theme.foreground
+                                                        })
                                                         .child(turn.text.clone()),
                                                 )
                                                 .when(!turn.motion.is_empty() || !turn.features.is_empty(), |el| {
@@ -1854,17 +1914,16 @@ impl GolemApp {
                                                             })),
                                                     )
                                                 })
-                                                .when(turn.unprompted, |el| {
+                                                .when(turn.unprompted && turn.is_question, |el| {
                                                     el.child(
                                                         div().mt_1().child(
                                                             Button::new(("reply-curious", idx))
-                                                                .ghost()
+                                                                .outline()
                                                                 .xsmall()
-                                                                .label("Answer this question")
+                                                                .label("Answer question")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                                    let _ = &reply_prompt;
                                                                     this.chat_input.update(cx, |st, cx| {
-                                                                        st.set_value("", window, cx);
+                                                                        st.focus(window, cx);
                                                                     });
                                                                 })),
                                                         ),

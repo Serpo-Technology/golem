@@ -1181,6 +1181,12 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	if ans, ok := d.planPartWholeWh(frame, raw); ok {
 		return ans, nil
 	}
+	// Two-alternative comparison questions ("at mı büyük yoksa köpek mi?",
+	// "which is bigger, a horse or a dog?") run before planIsA/planPolar so the
+	// question particle is not misread as a plain yes/no question.
+	if ans, ok := d.planAlternativeComparative(frame, raw); ok {
+		return ans, nil
+	}
 	// "Is a cat an animal": an is-a question, recognized from its comprehended
 	// frame (a copular question over two concepts) and settled against the category
 	// hierarchy rather than the relation graph a polar question reads.

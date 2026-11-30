@@ -1897,6 +1897,189 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, raw string, momentID uint64) (
 	return upperFirst(d.gram.Word(frame.Lang, "isee")) + " " + lowerFirst(clause), true
 }
 
+// planAlternativeComparative answers two-alternative comparison questions in
+// Turkish ("at mı büyük yoksa köpek mi", "at mı daha büyük yoksa eşek mi",
+// "at mı yoksa köpek mi daha büyük") and English ("which is bigger, a horse or
+// a dog?", "is a horse or a dog bigger?"). When one side is unknown it admits
+// ignorance on that word instead of falling through to a false "No" / "Hayır.".
+func (d *Daemon) planAlternativeComparative(frame grammar.Frame, raw string) (string, bool) {
+	lang := frame.Lang
+	if lang == "" {
+		lang = "en"
+	}
+	toks, _ := grammar.Tokenize(raw)
+	if len(toks) < 4 {
+		return "", false
+	}
+
+	var leftPhrase, rightPhrase, adjWord string
+	isTrPart := func(t string) bool {
+		return t == "mı" || t == "mi" || t == "mu" || t == "mü" || t == "mi?" || t == "mı?"
+	}
+	// Check for Turkish "X mı [daha] ADJ yoksa Y mı" or "X mı yoksa Y mı [daha] ADJ".
+	yoksaIdx := -1
+	for i, t := range toks {
+		if t == "yoksa" {
+			yoksaIdx = i
+			break
+		}
+	}
+	if yoksaIdx > 0 && yoksaIdx < len(toks)-1 {
+		lang = "tr"
+		leftToks := toks[:yoksaIdx]
+		rightToks := toks[yoksaIdx+1:]
+		// Strip trailing question particle on right side.
+		for len(rightToks) > 0 && isTrPart(rightToks[len(rightToks)-1]) {
+			rightToks = rightToks[:len(rightToks)-1]
+		}
+		// Find particle inside left side: "<A> mı [daha] <ADJ>".
+		pIdx := -1
+		for i, t := range leftToks {
+			if isTrPart(t) {
+				pIdx = i
+				break
+			}
+		}
+		if pIdx > 0 {
+			leftPhrase = strings.Join(leftToks[:pIdx], " ")
+			tail := leftToks[pIdx+1:]
+			if len(tail) > 0 && tail[0] == "daha" {
+				tail = tail[1:]
+			}
+			if len(tail) == 1 {
+				adjWord = tail[0]
+				rightPhrase = strings.Join(rightToks, " ")
+			} else if len(tail) == 0 && len(rightToks) >= 2 {
+				// "<A> mı yoksa <B> mı [daha] <ADJ>"
+				rpIdx := -1
+				for i, t := range rightToks {
+					if isTrPart(t) {
+						rpIdx = i
+						break
+					}
+				}
+				if rpIdx > 0 && rpIdx < len(rightToks)-1 {
+					rightPhrase = strings.Join(rightToks[:rpIdx], " ")
+					rtail := rightToks[rpIdx+1:]
+					if len(rtail) > 0 && rtail[0] == "daha" {
+						rtail = rtail[1:]
+					}
+					if len(rtail) == 1 {
+						adjWord = rtail[0]
+					}
+				}
+			}
+		}
+	} else {
+		// Check English "which is <cmp>, <A> or <B>" / "is <A> or <B> <cmp>".
+		orIdx := -1
+		for i, t := range toks {
+			if t == "or" {
+				orIdx = i
+				break
+			}
+		}
+		if orIdx >= 2 && orIdx < len(toks)-1 {
+			stripDet := func(ts []string) string {
+				var out []string
+				for _, t := range ts {
+					if t == "a" || t == "an" || t == "the" {
+						continue
+					}
+					out = append(out, t)
+				}
+				return strings.Join(out, " ")
+			}
+			if (toks[0] == "which" || toks[0] == "what") && len(toks) >= 5 && d.gram.WordClass(lang, toks[1]) == "cop" {
+				// "which is bigger a horse or a dog" / "which is more heavy ..."
+				adjEnd := 3
+				if toks[2] == "more" || toks[2] == "less" {
+					adjEnd = 4
+				}
+				if adjEnd <= orIdx {
+					adjWord = strings.Join(toks[2:adjEnd], " ")
+					leftPhrase = stripDet(toks[adjEnd:orIdx])
+					rightPhrase = stripDet(toks[orIdx+1:])
+				}
+			} else if d.gram.WordClass(lang, toks[0]) == "cop" && len(toks) >= 5 {
+				// "is a horse or a dog bigger"
+				adjWord = toks[len(toks)-1]
+				leftPhrase = stripDet(toks[1:orIdx])
+				rightPhrase = stripDet(toks[orIdx+1 : len(toks)-1])
+			}
+		}
+	}
+
+	leftPhrase = strings.TrimSpace(leftPhrase)
+	rightPhrase = strings.TrimSpace(rightPhrase)
+	adjWord = strings.TrimSpace(adjWord)
+	if leftPhrase == "" || rightPhrase == "" || adjWord == "" {
+		return "", false
+	}
+
+	pole, scaleID, sign, ok := d.comparativeToPole(adjWord, lang)
+	if !ok && lang == "tr" {
+		pole, scaleID, sign, ok = d.comparativeToPole("daha "+adjWord, lang)
+	}
+	if !ok {
+		return "", false
+	}
+
+	leftC := d.resolveConceptLang(leftPhrase, lang)
+	rightC := d.resolveConceptLang(rightPhrase, lang)
+	if leftC == nil || rightC == nil {
+		missing := leftPhrase
+		if leftC != nil {
+			missing = rightPhrase
+		}
+		return d.withInvite(lang, d.realizeAs(lang, grammar.Frame{
+			Force:   grammar.ForceStatement,
+			Action:  grammar.Term{Phrase: "know"},
+			Negate:  true,
+			Patient: grammar.Term{Phrase: missing},
+		}, d.chem.Snapshot())), true
+	}
+
+	sf, err := d.store.FragmentsByIDs([]uint64{scaleID})
+	if err != nil || len(sf) != 1 {
+		return d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,
+			Action: grammar.Term{Phrase: "know"}, Negate: true}, d.chem.Snapshot()), true
+	}
+	scale := sf[0]
+	surface := d.realizeComparative(pole, lang, "")
+	if surface == "" {
+		return d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,
+			Action: grammar.Term{Phrase: "know"}, Negate: true}, d.chem.Snapshot()), true
+	}
+
+	leftWins := false
+	rightWins := false
+	if sign == "lt" {
+		leftWins = d.comparesTransitively(scale, rightC.ID, leftC.ID)
+		rightWins = d.comparesTransitively(scale, leftC.ID, rightC.ID)
+	} else {
+		leftWins = d.comparesTransitively(scale, leftC.ID, rightC.ID)
+		rightWins = d.comparesTransitively(scale, rightC.ID, leftC.ID)
+	}
+
+	if leftWins {
+		d.noteFocus(leftC)
+		if line, ok := d.comparativeClause(lang, d.conceptName(leftC.ID, leftC.Content, lang),
+			[]string{pole.Content}, []string{d.conceptName(rightC.ID, rightC.Content, lang)}, false); ok {
+			return line, true
+		}
+	}
+	if rightWins {
+		d.noteFocus(rightC)
+		if line, ok := d.comparativeClause(lang, d.conceptName(rightC.ID, rightC.Content, lang),
+			[]string{pole.Content}, []string{d.conceptName(leftC.ID, leftC.Content, lang)}, false); ok {
+			return line, true
+		}
+	}
+	return d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,
+		Action: grammar.Term{Phrase: "know"}, Negate: true}, d.chem.Snapshot()), true
+}
+
 // planComparative answers a comparison "is the cat bigger than the mouse" against
 // the comparisons it was told, walked transitively so an ordering chained across
 // several tellings is followed: the cat is bigger than the mouse and the mouse

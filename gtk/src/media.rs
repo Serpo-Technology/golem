@@ -83,23 +83,68 @@ pub fn load_attachment_from_path(path: &Path) -> Result<PendingAttachment, Strin
             }],
         });
     }
-    let raw = fs::read(path).map_err(|e| format!("read image: {e}"))?;
+    let (bytes, final_mime, preview_path) = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
+        let raw = fs::read(path).map_err(|e| format!("read image: {e}"))?;
+        (raw, mime.to_string(), Some(path.to_path_buf()))
+    } else {
+        // Transcode WebP, HEIC, AVIF, TIFF, BMP, etc. to PNG so Go's image decoder
+        // and GPUI's thumbnail renderer handle every desktop image format cleanly.
+        let (png_bytes, png_path) = transcode_image_to_png(path)?;
+        (png_bytes, "image/png".to_string(), Some(png_path))
+    };
     Ok(PendingAttachment {
         name,
         kind: "image".to_string(),
-        path: Some(path.to_path_buf()),
+        path: preview_path,
         parts: vec![MediaPart {
             kind: "image".to_string(),
             channel: "vision".to_string(),
-            mime: if mime.starts_with("image/") {
-                mime.to_string()
-            } else {
-                "image/png".to_string()
-            },
-            data: B64.encode(raw),
+            mime: final_mime,
+            data: B64.encode(bytes),
             caption: String::new(),
         }],
     })
+}
+
+fn transcode_image_to_png(path: &Path) -> Result<(Vec<u8>, PathBuf), String> {
+    let dir = temp_dir("golem-img")?;
+    let out_path = dir.join("converted.png");
+    let ok = if let Ok(ffmpeg) = find_ffmpeg() {
+        Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-i",
+                &path.to_string_lossy(),
+                "-frames:v",
+                "1",
+                &out_path.to_string_lossy(),
+            ])
+            .output()
+            .map(|o| o.status.success() && out_path.exists())
+            .unwrap_or(false)
+    } else {
+        false
+    } || Command::new("/usr/bin/sips")
+        .args([
+            "-s",
+            "format",
+            "png",
+            &path.to_string_lossy(),
+            "--out",
+            &out_path.to_string_lossy(),
+        ])
+        .output()
+        .map(|o| o.status.success() && out_path.exists())
+        .unwrap_or(false);
+    if !ok {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!(
+            "could not decode image '{}' (install ffmpeg to support WebP/HEIC)",
+            path.display()
+        ));
+    }
+    let bytes = fs::read(&out_path).map_err(|e| format!("read converted png: {e}"))?;
+    Ok((bytes, out_path))
 }
 
 fn find_ffmpeg() -> Result<String, String> {

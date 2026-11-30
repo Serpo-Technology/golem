@@ -1088,4 +1088,36 @@ func TestNaturalConversationAndAbstractCategories(t *testing.T) {
 			t.Fatalf("pronoun where failed: %q", got)
 		}
 	})
+
+	t.Run("alternative_comparative_questions_en_and_tr", func(t *testing.T) {
+		d, _ := testDaemon(t)
+		horse := groundNoun(t, d, "horse")
+		dog := groundNoun(t, d, "dog")
+		wAt, _, _ := d.mintWordNode("at", "tr", d.chem.Snapshot(), time.Now())
+		wKopek, _, _ := d.mintWordNode("köpek", "tr", d.chem.Snapshot(), time.Now())
+		_ = d.store.LinkRel(wAt.ID, horse.ID, memory.RelNames, 0.9)
+		_ = d.store.LinkRel(wKopek.ID, dog.ID, memory.RelNames, 0.9)
+		if r, _, _ := d.handle(wire.Request{Cmd: "scale", Content: "size", Query: "big", Command: "small", Lang: "en"}, nil); !r.OK {
+			t.Fatalf("scale en failed: %+v", r)
+		}
+		if r, _, _ := d.handle(wire.Request{Cmd: "scale", Content: "size", Query: "büyük", Command: "küçük", Lang: "tr"}, nil); !r.OK {
+			t.Fatalf("scale tr failed: %+v", r)
+		}
+		d.handle(wire.Request{Cmd: "cmpform", Content: "big", Query: "bigger", Lang: "en"}, nil)
+		d.handle(wire.Request{Cmd: "cmpform", Content: "büyük", Query: "daha büyük", Lang: "tr"}, nil)
+		say(t, d, "a horse is bigger than a dog")
+
+		if got := say(t, d, "which is bigger, a horse or a dog?").Say; !strings.Contains(strings.ToLower(got), "horse is bigger than the dog") {
+			t.Fatalf("EN alternative comparative failed: %q", got)
+		}
+		if got := say(t, d, "which is bigger, a dog or a horse?").Say; !strings.Contains(strings.ToLower(got), "horse is bigger than the dog") {
+			t.Fatalf("EN reversed alternative comparative failed: %q", got)
+		}
+		if got := sayLang(t, d, "tr", "at mı büyük yoksa köpek mi").Say; !strings.Contains(strings.ToLower(got), "köpekten daha büyük") {
+			t.Fatalf("TR alternative comparative failed: %q", got)
+		}
+		if got := sayLang(t, d, "tr", "at mı büyük yoksa eşek mi").Say; strings.HasPrefix(got, "Hayır") || !strings.Contains(strings.ToLower(got), "eşek") {
+			t.Fatalf("TR unknown alternative comparative should admit ignorance on eşek, not say Hayır: %q", got)
+		}
+	})
 }
