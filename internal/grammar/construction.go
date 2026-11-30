@@ -1,6 +1,7 @@
 package grammar
 
 import (
+	"sort"
 	"strings"
 
 	"golem/internal/limbic"
@@ -123,6 +124,50 @@ func selectVariant(variants []Construction, chem limbic.State) *Construction {
 	return best
 }
 
+// variantTieBand is the weight margin within which chemistry-eligible peer
+// constructions rotate across turns so phrasing varies naturally while a
+// stronger entrenched or taught construction still dominates.
+const variantTieBand = 0.05
+
+// selectVariantVary picks among eligible constructions, rotating across peer
+// variants within variantTieBand of the strongest weight when avoid names the
+// variant spoken on the previous turn.
+func selectVariantVary(variants []Construction, chem limbic.State, avoid string) *Construction {
+	var eligible []*Construction
+	maxW := -1.0
+	for i := range variants {
+		v := &variants[i]
+		if !conditionMet(v.Cond, chem) {
+			continue
+		}
+		eligible = append(eligible, v)
+		if v.Weight > maxW {
+			maxW = v.Weight
+		}
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	peers := make([]*Construction, 0, len(eligible))
+	for _, v := range eligible {
+		if maxW-v.Weight <= variantTieBand {
+			peers = append(peers, v)
+		}
+	}
+	sort.Slice(peers, func(i, j int) bool {
+		return peers[i].Variant < peers[j].Variant
+	})
+	if len(peers) == 1 || avoid == "" {
+		return peers[0]
+	}
+	for i, v := range peers {
+		if v.Variant == avoid {
+			return peers[(i+1)%len(peers)]
+		}
+	}
+	return peers[0]
+}
+
 // Construct realizes one intent through the memory constructions, filling
 // its slots with text. It returns false when no construction is seeded for
 // the language, so the caller falls back to the innate realizer and a
@@ -134,6 +179,17 @@ func (p *Params) Construct(lang, intent string, slots map[string]string, chem li
 		return "", false
 	}
 	return best.Render(slots), true
+}
+
+// ConstructVary realizes one intent through memory constructions, rotating
+// across closely weighted peer variants when avoid names the variant last used.
+func (p *Params) ConstructVary(lang, intent string, slots map[string]string, chem limbic.State, avoid string) (line, variant string, ok bool) {
+	p = p.get()
+	best := selectVariantVary(p.constructions[lang][intent], chem, avoid)
+	if best == nil {
+		return "", "", false
+	}
+	return best.Render(slots), best.Variant, true
 }
 
 // A Message is a layered binding the realizer renders by recursive
@@ -189,6 +245,43 @@ func (p *Params) compose(lang string, m Message, chem limbic.State) (string, []s
 		return "", nil, false
 	}
 	return best.render(slots), append(trace, m.Intent+":"+best.Variant), true
+}
+
+func (p *Params) composeVary(lang string, m Message, chem limbic.State, avoid, chosen map[string]string) (string, []string, bool) {
+	slots := make(map[string]string, len(m.Slots))
+	var trace []string
+	for _, name := range sortedKeys(m.Slots) {
+		f := m.Slots[name]
+		if f.Sub == nil {
+			slots[name] = f.Text
+			continue
+		}
+		text, sub, ok := p.composeVary(lang, *f.Sub, chem, avoid, chosen)
+		if !ok {
+			return "", nil, false
+		}
+		slots[name] = text
+		trace = append(trace, sub...)
+	}
+	key := lang + ":" + m.Intent
+	best := selectVariantVary(p.constructions[lang][m.Intent], chem, avoid[key])
+	if best == nil {
+		return "", nil, false
+	}
+	chosen[key] = best.Variant
+	return best.render(slots), append(trace, m.Intent+":"+best.Variant), true
+}
+
+// ComposeVary is Compose with peer-variant rotation guided by avoid (keyed by
+// "<lang>:<intent>"). It returns the chosen variant per intent so the caller
+// can update its dialogue rotation memory.
+func (p *Params) ComposeVary(lang string, m Message, chem limbic.State, avoid map[string]string) (string, []string, map[string]string, bool) {
+	chosen := map[string]string{}
+	line, trace, ok := p.get().composeVary(lang, m, chem, avoid, chosen)
+	if !ok {
+		return "", nil, nil, false
+	}
+	return sentence(line, ""), trace, chosen, true
 }
 
 // Compose renders a layered message: every nested filler is composed first

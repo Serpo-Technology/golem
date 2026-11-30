@@ -208,17 +208,28 @@ func (d *Daemon) planColourQuestion(frame grammar.Frame, raw string) (string, bo
 			break
 		}
 	}
-	// Case 1: "what colour is X?" / "X ne renk?"
+	// Case 1: "what colour is X?" / "X ne renk?" / "what colour is it?" / "onun rengi ne?"
 	if hasAnchor {
 		var target *memory.Fragment
+		hasPro := frame.Pro || frame.Alt
 		for _, t := range toks {
-			if colourAnchors[t] || !d.gram.IsContentWord(lang, t) {
+			if colourAnchors[t] {
+				continue
+			}
+			if d.gram.WordClass(lang, t) == "pro" || deicticCueWords[t] {
+				hasPro = true
+				continue
+			}
+			if !d.gram.IsContentWord(lang, t) {
 				continue
 			}
 			if c := d.resolveRoleArg(t, lang); c != nil {
 				target = c
 				break
 			}
+		}
+		if target == nil && (hasPro || (d.gram.Profile(lang).ProDrop && d.topic != 0)) {
+			target = d.resolveProRef(lang, "", frame.Alt, frame.ProType)
 		}
 		if target == nil {
 			return "", false
@@ -285,10 +296,7 @@ func (d *Daemon) planColourQuestion(frame grammar.Frame, raw string) (string, bo
 		}
 	}
 	if len(names) == 0 {
-		if lang == "tr" {
-			return upperFirst(colOut) + " bir renktir.", true
-		}
-		return upperFirst(colOut) + " is a colour.", true
+		return d.realizeColourIsKind(lang, colOut), true
 	}
 	sort.Strings(names)
 	if len(names) > 4 {

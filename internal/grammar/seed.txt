@@ -322,6 +322,14 @@ fw:tr:neden	neden	tr	wh
 fw:tr:nedir	nedir	tr	wh
 fw:tr:nerede	nerede	tr	wh
 fw:tr:niye	niye	tr	wh
+fw:tr:o	o	tr	pro
+fw:tr:bu	bu	tr	pro
+fw:tr:şu	şu	tr	pro
+fw:tr:onlar	onlar	tr	pro
+fw:tr:onu	onu	tr	pro
+fw:tr:bunu	bunu	tr	pro
+fw:tr:onun	onun	tr	pro
+fw:tr:bunun	bunun	tr	pro
 fw:tr:sen	sen	tr	deixis
 fw:tr:seni	seni	tr	deixis
 fw:tr:sonra	sonra	tr	rel
@@ -415,6 +423,67 @@ cxn:en:succession_after:assert	{adjunct}, {subject} {vp_assert}.	en	confident
 cxn:en:succession_after:hedge	{adjunct}, {subject} {vp_hedge}.	en	tentative
 cxn:en:succession_before:assert	{subject} {vp_assert} {anchor}.	en	confident
 cxn:en:succession_before:hedge	{subject} {vp_hedge} {anchor}.	en	tentative
+cxn:en:polar_clause:plain	{lead}, {clause}	en	
+cxn:tr:polar_clause:plain	{lead}, {clause}	tr	
+cxn:la:polar_clause:plain	{lead}, {clause}	la	
+cxn:en:polar_bare:plain	{lead}.	en	
+cxn:tr:polar_bare:plain	{lead}.	tr	
+cxn:la:polar_bare:plain	{lead}.	la	
+cxn:en:see_report:plain	I see {caption}.	en	
+cxn:tr:see_report:plain	{caption} görüyorum.	tr	
+cxn:en:hear_report:plain	I hear {caption}.	en	
+cxn:tr:hear_report:plain	{caption} duyuyorum.	tr	
+cxn:en:looks_like:plain	It looks like {name}.	en	
+cxn:tr:looks_like:plain	{name} gibi görünüyor.	tr	
+cxn:en:sounds_like:plain	It sounds like {name}.	en	
+cxn:tr:sounds_like:plain	{name} gibi geliyor.	tr	
+cxn:en:motion_report:plain	Motion: {events}.	en	
+cxn:tr:motion_report:plain	Hareket: {events}.	tr	
+cxn:en:percept_attr:plain	It is {value}.	en	
+cxn:tr:percept_attr:plain	Bu {value}.	tr	
+cxn:en:percept_polar_yes:plain	Yes, it is {value}.	en	
+cxn:tr:percept_polar_yes:plain	Evet, bu {value}.	tr	
+cxn:en:percept_polar_no:plain	No, it is {value}.	en	
+cxn:tr:percept_polar_no:plain	Hayır, bu {value}.	tr	
+cxn:en:percept_polar_looks:plain	Probably, it looks like {name}.	en	
+cxn:tr:percept_polar_looks:plain	Muhtemelen, {name} gibi görünüyor.	tr	
+cxn:en:percept_unsure:plain	I am not sure whether it is {target}.	en	
+cxn:tr:percept_unsure:plain	Bunun {target} olup olmadığından emin değilim.	tr	
+cxn:en:ostensive_ack_vision:a	I see, this is {target}.	en	
+cxn:en:ostensive_ack_vision:b	Got it, this is {target}.	en	
+cxn:tr:ostensive_ack_vision:a	Anladım, bu {target}.	tr	
+cxn:tr:ostensive_ack_vision:b	Tamam, bu {target}.	tr	
+cxn:en:ostensive_ack_hearing:plain	I hear, that sound is {target}.	en	
+cxn:tr:ostensive_ack_hearing:plain	Anladım, bu ses {target}.	tr	
+cxn:en:compare_both_kind:a	Both {a} and {b} are {kind}.	en	
+cxn:en:compare_both_kind:b	{a} and {b} are both {kind}.	en	
+cxn:tr:compare_both_kind:a	Hem {a} hem {b} {kind}.	tr	
+cxn:tr:compare_both_kind:b	{a} ve {b} ikisi de {kind}.	tr	
+cxn:en:compare_both_colour:plain	Both are {colour}.	en	
+cxn:tr:compare_both_colour:plain	İkisi de {colour}.	tr	
+cxn:en:compare_differ_kind:a	{a} is {a_kind}, while {b} is {b_kind}.	en	
+cxn:en:compare_differ_kind:b	{a} is {a_kind}, whereas {b} is {b_kind}.	en	
+cxn:tr:compare_differ_kind:plain	{a} {a_kind}, {b} ise {b_kind}.	tr	
+cxn:en:compare_differ_colour:plain	{a} is {a_col}, while {b} is {b_col}.	en	
+cxn:tr:compare_differ_colour:plain	{a} {a_col}, {b} ise {b_col}.	tr	
+cxn:en:compare_alike_unknown:a	I do not know how {a} and {b} are alike yet.	en	
+cxn:en:compare_alike_unknown:b	I do not yet know what {a} and {b} have in common.	en	
+cxn:tr:compare_alike_unknown:plain	{a} ve {b} nasıl benzer henüz bilmiyorum.	tr	
+cxn:en:compare_differ_unknown:a	I do not know how {a} and {b} differ yet.	en	
+cxn:en:compare_differ_unknown:b	I do not yet know the difference between {a} and {b}.	en	
+cxn:tr:compare_differ_unknown:plain	{a} ve {b} arasındaki farkı henüz bilmiyorum.	tr	
+cxn:en:doubt_claim:a	I have heard otherwise, so I doubt that.	en	
+cxn:en:doubt_claim:b	That conflicts with what I have grounded, so I doubt it.	en	
+cxn:tr:doubt_claim:plain	Bunun aksini duydum, bu yüzden şüpheliyim.	tr	
+cxn:en:nothing_more:a	I have nothing more to add about it.	en	
+cxn:en:nothing_more:b	That is all I know about it so far.	en	
+cxn:tr:nothing_more:plain	Hakkında ekleyecek başka bir şeyim yok.	tr	
+cxn:en:recall_hit:plain	I remember: {moment}.	en	
+cxn:tr:recall_hit:plain	Hatırlıyorum: {moment}.	tr	
+cxn:en:recall_more:plain	It keeps company with {count} more moment(s).	en	
+cxn:tr:recall_more:plain	Bununla ilişkili {count} anı daha var.	tr	
+cxn:en:colour_is_kind:plain	{colour} is a colour.	en	
+cxn:tr:colour_is_kind:plain	{colour} bir renktir.	tr	
 # Argument-structure constructions: the two-poled form-and-meaning pairs the
 # one engine runs both ways. The value lists the form slots in citation order
 # as role/syn pairs; the category names the predicate role; the surface order
@@ -745,6 +814,8 @@ surface:tr:exist	var	tr
 surface:tr:ack_release	Peki.	tr
 surface:tr:nothing_more	Hakkında ekleyecek başka bir şeyim yok.	tr
 surface:la:cop	est	la
+surface:la:thing	res	la
+surface:la:action	actio	la
 surface:la:than	quam	la
 surface:la:firstperson	ego	la
 surface:la:addressee	tu	la

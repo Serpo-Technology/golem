@@ -657,22 +657,38 @@ func (d *Daemon) planLocativeWh(frame grammar.Frame, chem limbic.State) (string,
 	return "", false
 }
 
-// planWhere answers "where is X" from the figure's locative relations: it walks
-// the relations marked locative that X stands in as figure and speaks the place,
-// "The leaf is on the tree." It returns false when X holds no place, so an event
-// "where did X happen" falls through to the occurrence answer rather than a
-// spatial one it has nothing for.
-func (d *Daemon) planWhere(frame grammar.Frame, chem limbic.State) (string, bool) {
+// planWhere answers "where is X" and "where does X live" from the figure's
+// locative relations: it walks the relations marked locative that X stands in
+// as figure and speaks the place, "The leaf is on the tree." It returns false
+// when X holds no place, so an event "where did X happen" falls through to the
+// occurrence answer rather than a spatial one it has nothing for.
+func (d *Daemon) planWhere(frame grammar.Frame, raw string, chem limbic.State) (string, bool) {
+	lang := normalizeTongue(frame.Lang)
 	figure := frame.Agent
 	if figure.Concept == nil && figure.Phrase == "" {
 		figure = frame.Patient
 	}
 	fc := figure.Concept
 	if fc == nil && figure.Phrase != "" {
-		fc = d.resolveConcept(figure.Phrase)
+		fc = d.resolveCased(figure.Phrase, lang)
 	}
-	if fc == nil && (frame.Pro || frame.Alt) {
-		fc = d.resolveProRef(frame.Lang, "", frame.Alt, frame.ProType)
+	if fc == nil && raw != "" {
+		toks, _ := grammar.Tokenize(raw)
+		for _, t := range toks {
+			if !d.gram.IsContentWord(lang, t) || clauseBoilerplateWords[t] {
+				continue
+			}
+			if t == "live" || t == "lives" || t == "lived" || t == "yaşar" || t == "yaşıyor" || t == "bulunur" {
+				continue
+			}
+			if c := d.resolveRoleArg(t, lang); c != nil && c.Category != "relation" {
+				fc = c
+				break
+			}
+		}
+	}
+	if fc == nil && (frame.Pro || frame.Alt || (d.gram.Profile(lang).ProDrop && d.topic != 0)) {
+		fc = d.resolveProRef(lang, "", frame.Alt, frame.ProType)
 	}
 	if fc == nil {
 		return "", false

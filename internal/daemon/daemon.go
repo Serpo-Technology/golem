@@ -318,6 +318,14 @@ type Daemon struct {
 	// the reply lit up. Set while planning a turn, read and cleared by trackTopic.
 	turnFocus uint64
 
+	// inCompoundQ guards against nested splits when evaluating a coordinated
+	// multi-clause question.
+	inCompoundQ bool
+
+	// lastCxnVariant tracks the most recently spoken variant per (lang, intent)
+	// so closely weighted peer constructions alternate phrasing across turns.
+	lastCxnVariant map[string]string
+
 	// claims are the propositions GOLEM has asserted this exchange and how firmly,
 	// the speaker's-side record of the discourse to threadProps's listener side:
 	// what it has committed to, so it can stand by a claim, note having said it,
@@ -2569,6 +2577,7 @@ func (d *Daemon) sleepCycle() (pruned, merged, born int) {
 	d.reverifyDerived()
 	mark("reverify", t0)
 	d.topic = 0
+	d.lastCxnVariant = nil
 	d.lastDrewTopic = 0
 	d.lastRole = nil
 	d.pendingReferent = nil

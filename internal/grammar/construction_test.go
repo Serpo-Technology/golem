@@ -119,3 +119,32 @@ func TestComposeNestsAndReadsBack(t *testing.T) {
 		t.Fatal("a missing nested construction should not compose")
 	}
 }
+
+func TestConstructVaryRotatesPeerVariantsAndHonoursEntrenchment(t *testing.T) {
+	p := Compile(nil, nil).SetConstructions([]Param{
+		{Key: "cxn:en:ack:a", Value: "I see, this is {x}.", Weight: 1.0},
+		{Key: "cxn:en:ack:b", Value: "Got it, this is {x}.", Weight: 1.0},
+		{Key: "cxn:en:strong:a", Value: "Preferred: {x}.", Weight: 1.5},
+		{Key: "cxn:en:strong:b", Value: "Weaker: {x}.", Weight: 1.0},
+	})
+	chem := limbic.State{Oxytocin: 0.5}
+
+	line1, v1, ok := p.ConstructVary("en", "ack", map[string]string{"x": "a pear"}, chem, "")
+	if !ok || v1 != "a" || line1 != "I see, this is a pear." {
+		t.Fatalf("first call should pick deterministic first peer: %q (%q, %v)", line1, v1, ok)
+	}
+	line2, v2, ok := p.ConstructVary("en", "ack", map[string]string{"x": "a pear"}, chem, v1)
+	if !ok || v2 != "b" || line2 != "Got it, this is a pear." {
+		t.Fatalf("second call should rotate to next peer: %q (%q, %v)", line2, v2, ok)
+	}
+	line3, v3, ok := p.ConstructVary("en", "ack", map[string]string{"x": "a pear"}, chem, v2)
+	if !ok || v3 != "a" || line3 != "I see, this is a pear." {
+		t.Fatalf("third call should wrap back to first peer: %q (%q, %v)", line3, v3, ok)
+	}
+
+	// Stronger entrenched variant dominates even when avoid names it.
+	sLine, sVar, ok := p.ConstructVary("en", "strong", map[string]string{"x": "ok"}, chem, "a")
+	if !ok || sVar != "a" || sLine != "Preferred: ok." {
+		t.Fatalf("stronger entrenched variant must dominate over weaker peer: %q (%q, %v)", sLine, sVar, ok)
+	}
+}

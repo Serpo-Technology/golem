@@ -322,13 +322,25 @@ func (d *Daemon) knowsPropositionInLang(lang, clause string) (string, bool) {
 // Turkish, and Latin all derive the wh word now (what, ne, quid), so the bare summary routes
 // here in every tongue; the Latin about-form still reads its de-X object off the surface until
 // the preposition is parsed onto the patient.
-func (d *Daemon) planKnowledgeQuery(frame grammar.Frame) (string, bool) {
+func (d *Daemon) planKnowledgeQuery(frame grammar.Frame, raw string) (string, bool) {
 	if frame.Speech != "know" || frame.Wh != "what" {
 		return "", false
 	}
 	if focus := d.patientFocus(frame); focus != nil {
 		d.turnFocus = focus.ID
 		return d.describeConcept(frame, focus), true
+	}
+	if frame.Pro || frame.Alt {
+		if focus := d.resolveProRef(frame.Lang, "", frame.Alt, frame.ProType); focus != nil {
+			d.turnFocus = focus.ID
+			return d.describeConcept(frame, focus), true
+		}
+	}
+	// If the question carried an explicit topic marker ("about X", "X hakkında")
+	// that did not resolve above, decline to planSemanticConversation rather than
+	// dumping the whole knowledge summary.
+	if hasThinkTopic(raw) {
+		return "", false
 	}
 	return d.knowledgeSummary(frame.Lang), true
 }

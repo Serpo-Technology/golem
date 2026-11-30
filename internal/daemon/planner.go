@@ -1066,6 +1066,18 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	if ans, ok := d.planCompoundAnd(frame, raw, momentID); ok {
 		return ans, nil
 	}
+	// Coordinated multi-clause questions ("is a wolf a mammal and does it hunt deer?",
+	// "what is a wolf and where does it live?") evaluate each clause in order so
+	// topic focus flows across pronouns into the second clause.
+	if ans, ok := d.planCompoundQuestion(frame, raw); ok {
+		return ans, nil
+	}
+	// Concept similarity and contrast questions ("how are a wolf and a fox alike?",
+	// "how do a wolf and a fox differ?") compare grounded categories, attributes,
+	// scales, and facts across the graph.
+	if ans, ok := d.planConceptComparison(frame, raw); ok {
+		return ans, nil
+	}
 
 	// "A zebra is an animal": a told membership, recorded defeasibly so is-a reads a
 	// hedged yes, before the statement path could write it as a plain "be" proposition.
@@ -1105,7 +1117,7 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// "What do you know [about X]": the open epistemic question off the frame. "about X"
 	// describes the one concept, the bare form reports the whole graph; the object tells them
 	// apart. It runs after the describe verb above, which the patient also feeds.
-	if line, ok := d.planKnowledgeQuery(frame); ok {
+	if line, ok := d.planKnowledgeQuery(frame, raw); ok {
 		return line, nil
 	}
 
@@ -1149,6 +1161,11 @@ func (d *Daemon) plan(frame grammar.Frame, raw string, momentID uint64) (string,
 	// Immediate perceptual questions ("what is this?", "what do you see?",
 	// "what do you hear?", "what happened?") answered from fresh visual/audio focus.
 	if ans, ok := d.planMediaQuestion(frame, raw); ok {
+		return ans, nil
+	}
+	// Open-domain conversational paraphrases ("what do you think about it?",
+	// "tell me more about that", "kurt hakkında ne düşünüyorsun?").
+	if ans, ok := d.planSemanticConversation(frame, raw); ok {
 		return ans, nil
 	}
 
@@ -1400,8 +1417,8 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 	chem := d.chem.Snapshot()
 
 	// "What were you thinking" reads the inner loop, the same report the
-	// introspect act gives.
-	if frame.Action.Phrase == "think" {
+	// introspect act gives. Leave "what do you think about X" to conversation.
+	if frame.Action.Phrase == "think" && !hasThinkTopic(raw) {
 		line := d.introspectLine()
 		d.finishAct(actIntrospect, "", line, d.lastThought != "", "asked")
 		return line
@@ -1479,7 +1496,7 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 		// "Where is X" reads the figure's place from its locative relations; an
 		// event "where did X happen" has no such relation and falls through to the
 		// occurrence answer.
-		if ans, ok := d.planWhere(frame, chem); ok {
+		if ans, ok := d.planWhere(frame, raw, chem); ok {
 			return ans
 		}
 		return d.planWhence(frame, quals, chem)
@@ -2311,11 +2328,7 @@ func (d *Daemon) planRecall(frame grammar.Frame, chem limbic.State) string {
 		return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
 			Negate: true, Patient: grammar.Term{Phrase: query}}, chem)
 	}
-	say := "I remember: " + d.speakFor(seeds[0]) + "."
-	if len(seeds) > 1 {
-		say += fmt.Sprintf(" It keeps company with %d more moment(s).", len(seeds)-1)
-	}
-	return say
+	return d.realizeRecallHit(frame.Lang, d.speakFor(seeds[0]), len(seeds)-1)
 }
 
 // nameWarmConcept binds a spoken word to the workspace's freshly attended

@@ -351,19 +351,38 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 		patientID = patient.Concept.ID
 		patientGloss = patient.Concept.Content
 	}
-	// A negated proposition ("the cat does not eat the plant") is a standing denial, not an
-	// observation: it is recorded as a direct denial edge from the agent to the patient under the
-	// relation rather than proposed as a fact, so it stays out of the positive walks yet is honoured
-	// when the proposition is later assessed, overriding an inherited default. A denial with no
-	// patient (an intransitive negative) is acknowledged but not yet stored.
-	if frame.Negate {
-		if patientID != 0 {
-			if err := d.store.LinkRel(agent.Concept.ID, patientID, denyRel(rel.Content), w); err != nil {
-				fmt.Fprintf(d.out, "denial store error: %v\n", err)
-				return false
+	// A negated proposition ("the cat does not eat the plant", "a penguin cannot fly",
+	// "penguen uçamaz") is a standing denial, not an observation: it is recorded as a direct
+	// denial edge from the agent to the patient (or to the relation itself for an intransitive
+	// denial) rather than proposed as a fact, so it stays out of the positive walks yet is
+	// honoured when the proposition is later assessed, overriding an inherited default.
+	negated := frame.Negate
+	if !negated && normalizeTongue(frame.Lang) == "tr" {
+		if toks, _ := grammar.Tokenize(raw); len(toks) > 0 {
+			if stems, ok := grammar.TurkishNegatedVerbStems(toks[len(toks)-1]); ok {
+				for _, st := range stems {
+					if r := d.resolveRelationSurface("tr", st); r != nil && r.ID == rel.ID {
+						negated = true
+						break
+					}
+					if strings.EqualFold(st, rel.Content) {
+						negated = true
+						break
+					}
+				}
 			}
-			d.event(events.Event{Ev: "link", From: agent.Concept.ID, To: patientID, Rel: denyRel(rel.Content), Weight: w})
 		}
+	}
+	if negated {
+		targetID := patientID
+		if targetID == 0 {
+			targetID = rel.ID
+		}
+		if err := d.store.LinkRel(agent.Concept.ID, targetID, denyRel(rel.Content), w); err != nil {
+			fmt.Fprintf(d.out, "denial store error: %v\n", err)
+			return false
+		}
+		d.event(events.Event{Ev: "link", From: agent.Concept.ID, To: targetID, Rel: denyRel(rel.Content), Weight: w})
 		d.noteFocus(agent.Concept)
 		return true
 	}
@@ -395,7 +414,7 @@ func (d *Daemon) comprehendStatement(frame grammar.Frame, raw string, momentID u
 	if doubted {
 		// The claim is on record and held as a doubt; GOLEM does not take it up as a
 		// fact, so it neither leads the thread nor retires what it already believes.
-		d.followUp = "I have heard otherwise, so I doubt that."
+		d.followUp = d.realizeDoubtClaim(frame.Lang)
 	} else {
 		// If this telling answers a question GOLEM had to leave open, it follows up
 		// with the answer it can now give rather than receiving the fact in silence.
@@ -1100,44 +1119,34 @@ func (d *Daemon) resolveCased(phrase, lang string) *memory.Fragment {
 // then the propositions it stands in (the thread winning over the entrenched
 // graph), or a hedged guess from a near neighbour when nothing is observed. It is
 // the renderer behind "tell me about X" and a recall of the subject in mind.
-// sortalWord names the bare kind a definition predicates, "X is a ___", in the
-// asked tongue: a thing or an action, "bir şey"/"bir eylem" in Turkish, "res"/
-// "actio" in Latin, so a description does not leak the English sortal.
-func sortalWord(lang, kind string) string {
-	switch lang {
-	case "tr":
-		if kind == "action" {
-			return "bir eylem"
-		}
-		return "bir şey"
-	case "la":
-		if kind == "action" {
-			return "actio"
-		}
-		return "res"
+// sortalWordIn names the bare kind a definition predicates ("a thing", "an
+// action", "bir şey", "res", etc.) from memory-resident tongue surfaces and
+// indefinite morphology rather than a hardcoded language switch.
+func (d *Daemon) sortalWordIn(lang, kind string) string {
+	lang = normalizeTongue(lang)
+	w := d.gram.Word(lang, kind)
+	if w == "" {
+		w = kind
 	}
-	return grammar.Indefinite(kind)
+	return d.gram.IndefiniteIn(lang, w)
 }
 
 func (d *Daemon) describeConcept(frame grammar.Frame, focus *memory.Fragment) string {
 	chem := d.chem.Snapshot()
+	lang := normalizeTongue(frame.Lang)
 	action := focus.Category == "verb" || focus.Category == "relation"
 	kind := "thing"
 	if action {
 		kind = "action"
 	}
-	kindWord := sortalWord(frame.Lang, kind)
+	kindWord := d.sortalWordIn(lang, kind)
 	// The grounded kind speaks over the bare sortal here as it does in the
 	// definition: a description of the fox opens "Fox is an animal", and only
 	// a concept the hierarchy holds nothing for stays a thing.
 	if !action {
 		if cat := d.groundedKindIn(focus.ID, frame.Lang); cat != nil {
 			catName := d.conceptName(cat.ID, cat.Content, frame.Lang)
-			if frame.Lang == "tr" {
-				kindWord = "bir " + catName
-			} else {
-				kindWord = grammar.Indefinite(catName)
-			}
+			kindWord = d.gram.IndefiniteIn(lang, catName)
 		}
 	}
 	name := d.conceptName(focus.ID, focus.Content, frame.Lang)
@@ -1290,16 +1299,7 @@ func (d *Daemon) planRepairFact(frame grammar.Frame, raw string, momentID uint64
 	// A correction states its direction explicitly, so role-fit is given no say
 	// (as with a polar question): "no, the dog chased the rabbit" means the dog
 	// chased the rabbit, not the order role-fit would prefer on a trained graph.
-	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
-	// to the active conversation topic before running SVO comprehension.
-	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
-		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
-			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
-			if refName != "" {
-				clause = refName + " " + strings.Join(cToks[1:], " ")
-			}
-		}
-	}
+	clause = d.rewriteClausePronouns(frame.Lang, clause, frame.Alt, frame.ProType, false)
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {
 		return "", false
@@ -1578,27 +1578,14 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	// A participant speaks in its own person: "Probably, I am a daemon", never
 	// "an I is a daemon", the article and agreement of a thing-noun.
 	if d.isParticipant(member.ID) {
-		word := upperFirst(d.gram.Word(frame.Lang, "yes"))
-		if hedged {
-			word = upperFirst(d.gram.Word(frame.Lang, "probably"))
-		} else if !yes {
-			word = upperFirst(d.gram.Word(frame.Lang, "no"))
-		}
-		return word + ", " + lowerFirst(d.sayParticipantIsA(frame.Lang, member.ID, cat, yes, hedged)), true
+		return d.realizePolarPrefix(frame.Lang, d.sayParticipantIsA(frame.Lang, member.ID, cat, yes, hedged), grounded, hedged, !yes), true
 	}
 	memberName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(member.ID, member.Content, frame.Lang))
 	catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
 	clause := d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent: grammar.Term{Phrase: memberName}, Action: grammar.Term{Phrase: "be"},
 		Patient: grammar.Term{Phrase: catName}, Negate: !yes}, d.chem.Snapshot())
-	if hedged {
-		return upperFirst(d.gram.Word(frame.Lang, "probably")) + ", " + lowerFirst(clause), true
-	}
-	word := d.gram.Word(frame.Lang, "yes")
-	if !yes {
-		word = d.gram.Word(frame.Lang, "no")
-	}
-	return upperFirst(word) + ", " + lowerFirst(clause), true
+	return d.realizePolarPrefix(frame.Lang, clause, grounded, hedged, !yes), true
 }
 
 // toldIsA reports whether GOLEM was told the member belongs to the category,
@@ -2100,8 +2087,16 @@ func (d *Daemon) planComparative(frame grammar.Frame) (string, bool) {
 	if subj == nil && (frame.Pro || d.gram.WordClass(frame.Lang, frame.Agent.Phrase) == "pro") {
 		subj = d.resolveProRef(frame.Lang, frame.Agent.Phrase, frame.Alt, frame.ProType)
 	}
-	if std == nil && (frame.Pro || d.gram.WordClass(frame.Lang, frame.Patient.Phrase) == "pro") {
-		std = d.resolveProRef(frame.Lang, frame.Patient.Phrase, frame.Alt, frame.ProType)
+	if std == nil {
+		pLow := strings.ToLower(strings.TrimSpace(frame.Patient.Phrase))
+		isTrAblPro := normalizeTongue(frame.Lang) == "tr" && (pLow == "on" || pLow == "bun" || pLow == "şun")
+		if frame.Pro || d.gram.WordClass(frame.Lang, pLow) == "pro" || isTrAblPro {
+			alt := frame.Alt
+			if subj != nil && subj.ID == d.topic && len(d.topicTrail) > 0 {
+				alt = true
+			}
+			std = d.resolveProRef(frame.Lang, "", alt, frame.ProType)
+		}
 	}
 	if subj == nil || std == nil {
 		return "", false // a side of the comparison grounds in nothing; admit the gap
@@ -2733,16 +2728,7 @@ func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
 	// the cat. The asker's word order fixes which referent is agent, so role-fit
 	// is given no say here; letting it reorder by learned animacy would answer a
 	// different question than the one asked.
-	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
-	// to the active conversation topic before running SVO comprehension.
-	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
-		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
-			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
-			if refName != "" {
-				clause = refName + " " + strings.Join(cToks[1:], " ")
-			}
-		}
-	}
+	clause = d.rewriteClausePronouns(frame.Lang, clause, frame.Alt, frame.ProType, true)
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {
 		return gap()
@@ -2766,6 +2752,67 @@ func (d *Daemon) planPolar(frame grammar.Frame, raw string) (string, bool) {
 	}
 	belief, conf, supposed, lender := d.assessProposition(agent.Concept, rel.Content, patient.Concept)
 	return d.answerPolar(frame.Lang, agent.Concept, rel, patient.Concept, past, belief, supposed, lender, conf), true
+}
+
+// rewriteClausePronouns resolves anaphoric pronouns in agent or patient position
+// ("does it hunt deer?", "does a wolf hunt it?", "o geyik avlar mı?", "kurt onu
+// avlar mı?") and, when allowProDrop is true, single-verb pro-drop questions
+// ("uçabilir mi?") against the active conversation topic.
+func (d *Daemon) rewriteClausePronouns(lang, clause string, alt bool, proType string, allowProDrop bool) string {
+	cToks, _ := grammar.Tokenize(clause)
+	if len(cToks) == 0 {
+		return clause
+	}
+	lang = normalizeTongue(lang)
+	if allowProDrop && len(cToks) == 1 && d.gram.Profile(lang).ProDrop && d.topic != 0 && d.resolveRelationSurface(lang, cToks[0]) != nil {
+		if ref := d.resolveProRef(lang, "", alt, proType); ref != nil {
+			if refName := d.conceptName(ref.ID, ref.Content, lang); refName != "" {
+				return refName + " " + cToks[0]
+			}
+		}
+		return clause
+	}
+	var agentRefID uint64
+	changed := false
+	if len(cToks) >= 2 && d.gram.WordClass(lang, cToks[0]) == "pro" && cToks[0] != "one" {
+		if ref := d.resolveProRef(lang, cToks[0], alt, proType); ref != nil {
+			if refName := d.conceptName(ref.ID, ref.Content, lang); refName != "" {
+				cToks[0] = refName
+				agentRefID = ref.ID
+				changed = true
+			}
+		}
+	} else {
+		for _, tok := range cToks {
+			if c := d.resolveConceptLang(tok, lang); c != nil && c.Category != "relation" {
+				agentRefID = c.ID
+				break
+			}
+		}
+	}
+	for i := 1; i < len(cToks); i++ {
+		if cToks[i] == "one" || d.gram.WordClass(lang, cToks[i]) != "pro" {
+			continue
+		}
+		useAlt := alt
+		if agentRefID != 0 && agentRefID == d.topic && len(d.topicTrail) > 0 {
+			useAlt = true
+		}
+		if ref := d.resolveProRef(lang, cToks[i], useAlt, proType); ref != nil {
+			if refName := d.conceptName(ref.ID, ref.Content, lang); refName != "" {
+				if lang == "tr" && (cToks[i] == "onu" || cToks[i] == "bunu") {
+					refName = d.gram.DefiniteNP(lang, "patient", refName)
+				}
+				cToks[i] = refName
+				changed = true
+			}
+		}
+		break
+	}
+	if !changed {
+		return clause
+	}
+	return strings.Join(cToks, " ")
 }
 
 // hasIntransitiveFact reports whether conceptID stands as agent (with no patient)
@@ -2798,13 +2845,30 @@ func (d *Daemon) hasIntransitiveFact(conceptID, relID uint64) bool {
 	return false
 }
 
+// hasIntransitiveDenial reports whether conceptID holds an explicit standing
+// denial of the intransitive relation relID ("a penguin cannot fly").
+func (d *Daemon) hasIntransitiveDenial(conceptID, relID uint64, relContent string) bool {
+	edges, err := d.store.LinksFromRel([]uint64{conceptID}, denyRel(relContent))
+	if err != nil || len(edges) == 0 {
+		return false
+	}
+	for _, e := range edges {
+		if e.To == relID || e.To == conceptID {
+			return true
+		}
+	}
+	return false
+}
+
 // answerIntransitivePolar answers an intransitive polar question ("can a bird fly?",
-// "do birds fly?", "did the cat run?", "can a whale fly?") from direct observations
-// first (firm "Yes"), then category inheritance (hedged "Probably"), else "No".
+// "do birds fly?", "did the cat run?", "can a penguin fly?") honoring explicit
+// denials first, then direct observations (firm "Yes"), then category inheritance
+// across grounded and told categories (hedged "Probably"), else "No".
 func (d *Daemon) answerIntransitivePolar(lang string, agent, rel *memory.Fragment, past bool) string {
-	direct := d.hasIntransitiveFact(agent.ID, rel.ID)
+	denied := d.hasIntransitiveDenial(agent.ID, rel.ID, rel.Content)
+	direct := !denied && d.hasIntransitiveFact(agent.ID, rel.ID)
 	inherited := false
-	if !direct {
+	if !denied && !direct {
 		for _, catID := range d.categoriesOf(agent.ID) {
 			if d.hasIntransitiveFact(catID, rel.ID) {
 				inherited = true
@@ -2819,8 +2883,18 @@ func (d *Daemon) answerIntransitivePolar(lang string, agent, rel *memory.Fragmen
 				}
 			}
 		}
+		if !inherited {
+			if toldCats, err := d.store.LinksFromRel([]uint64{agent.ID}, memory.RelToldIsA); err == nil {
+				for _, e := range toldCats {
+					if d.hasIntransitiveFact(e.To, rel.ID) {
+						inherited = true
+						break
+					}
+				}
+			}
+		}
 	}
-	negate := !direct && !inherited
+	negate := denied || (!direct && !inherited)
 	clause, ok := d.gram.Speak(lang, grammar.Meaning{
 		Relation: grammar.Term{Phrase: d.relationName(rel.Content, lang)},
 		Lang:     lang,
@@ -2830,16 +2904,10 @@ func (d *Daemon) answerIntransitivePolar(lang string, agent, rel *memory.Fragmen
 			"agent": {Phrase: d.conceptName(agent.ID, agent.Content, lang), Definite: true},
 		},
 	})
-	lead := d.gram.Word(lang, "yes")
-	if inherited {
-		lead = d.gram.Word(lang, "probably")
-	} else if negate {
-		lead = d.gram.Word(lang, "no")
-	}
 	if !ok || clause == "" {
-		return upperFirst(lead) + "."
+		return d.realizePolarPrefix(lang, "", direct, inherited, negate)
 	}
-	return upperFirst(lead) + ", " + lowerFirst(clause)
+	return d.realizePolarPrefix(lang, clause, direct, inherited, negate)
 }
 
 // isMemberOf reports whether conceptID belongs to catID via grounded is-a,
@@ -3054,16 +3122,7 @@ func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
 		return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 			Action: grammar.Term{Phrase: "know"}, Negate: true, Patient: grammar.Term{Phrase: "that"}}, d.chem.Snapshot()), true
 	}
-	// Resolve a leading anaphoric pronoun ("does it hunt deer?", "can it fly?")
-	// to the active conversation topic before running SVO comprehension.
-	if cToks, _ := grammar.Tokenize(clause); len(cToks) >= 2 && d.gram.WordClass(frame.Lang, cToks[0]) == "pro" {
-		if ref := d.resolveProRef(frame.Lang, cToks[0], frame.Alt, frame.ProType); ref != nil {
-			refName := d.conceptName(ref.ID, ref.Content, frame.Lang)
-			if refName != "" {
-				clause = refName + " " + strings.Join(cToks[1:], " ")
-			}
-		}
-	}
+	clause = d.rewriteClausePronouns(frame.Lang, clause, frame.Alt, frame.ProType, false)
 	m, ok := d.gram.Comprehend(frame.Lang, clause, d.resolveIn(frame.Lang), nil)
 	if !ok {
 		return cannot()
@@ -3130,10 +3189,7 @@ func (d *Daemon) planContinue(frame grammar.Frame, raw string) (string, bool) {
 	if line, ok := d.volunteerRemark(lang); ok {
 		return line, true
 	}
-	if msg := d.gram.Word(lang, "nothing_more"); msg != "" {
-		return msg, true
-	}
-	return "I have nothing more to add about it.", true
+	return d.realizeNothingMore(lang), true
 }
 
 // matchContinueLang reports which tongue's memory-resident continue_phrases

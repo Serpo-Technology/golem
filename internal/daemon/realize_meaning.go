@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strconv"
 	"strings"
 
 	"golem/internal/grammar"
@@ -115,8 +116,23 @@ func renderHearingIn(desc AcousticDescriptors, lang string) string {
 	return strings.Join(adjs, " ") + " bir " + head
 }
 
+// realizeIndefForProfile formats a concept name as an indefinite NP when the
+// language's typology profile uses articles, leaving article-less tongues bare.
+func (d *Daemon) realizeIndefForProfile(lang, name string) string {
+	pr := d.gram.Profile(lang)
+	if pr.Article == "none" {
+		return name
+	}
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(low, "a ") || strings.HasPrefix(low, "an ") || strings.HasPrefix(low, "the ") {
+		return name
+	}
+	return d.gram.IndefiniteIn(lang, name)
+}
+
 // realizeVisualPercept composes a spoken visual report from structured sight
-// meaning (measured caption, recognized concept, motion events) in lang.
+// meaning (measured caption, recognized concept, motion events) in lang via
+// memory-resident constructions (`see_report`, `looks_like`, `motion_report`).
 func (d *Daemon) realizeVisualPercept(lang string, sight sighting, captionEN string, recognized *memory.Fragment, motion []string) string {
 	lang = normalizeTongue(lang)
 	caption := captionEN
@@ -124,8 +140,8 @@ func (d *Daemon) realizeVisualPercept(lang string, sight sighting, captionEN str
 		caption = d.renderVisualCaptionIn(sight, "tr")
 	}
 	var clauses []string
-	if lang == "tr" {
-		clauses = append(clauses, upperFirst(caption)+" görüyorum.")
+	if line, ok := d.constructVary(lang, "see_report", map[string]string{"caption": caption}); ok {
+		clauses = append(clauses, line)
 	} else {
 		clauses = append(clauses, "I see "+caption+".")
 	}
@@ -134,13 +150,10 @@ func (d *Daemon) realizeVisualPercept(lang string, sight sighting, captionEN str
 		if recName == "" {
 			recName = recognized.Content
 		}
-		if lang == "tr" {
-			clauses = append(clauses, upperFirst(recName)+" gibi görünüyor.")
+		np := d.realizeIndefForProfile(lang, recName)
+		if line, ok := d.constructVary(lang, "looks_like", map[string]string{"name": np}); ok {
+			clauses = append(clauses, line)
 		} else {
-			np := recName
-			if !strings.HasPrefix(strings.ToLower(np), "a ") && !strings.HasPrefix(strings.ToLower(np), "an ") && !strings.HasPrefix(strings.ToLower(np), "the ") {
-				np = d.gram.IndefiniteIn(lang, np)
-			}
 			clauses = append(clauses, "It looks like "+np+".")
 		}
 	}
@@ -165,17 +178,19 @@ func (d *Daemon) realizeVisualPercept(lang string, sight sighting, captionEN str
 			}
 			human = append(human, strings.ReplaceAll(ev, "_", " "))
 		}
-		if lang == "tr" {
-			clauses = append(clauses, "Hareket: "+strings.Join(human, ", ")+".")
+		joined := strings.Join(human, ", ")
+		if line, ok := d.constructVary(lang, "motion_report", map[string]string{"events": joined}); ok {
+			clauses = append(clauses, line)
 		} else {
-			clauses = append(clauses, "Motion: "+strings.Join(human, ", ")+".")
+			clauses = append(clauses, "Motion: "+joined+".")
 		}
 	}
 	return strings.Join(clauses, " ")
 }
 
 // realizeAuditoryPercept composes a spoken hearing report from structured
-// acoustic meaning in lang.
+// acoustic meaning in lang via memory-resident constructions (`hear_report`,
+// `sounds_like`).
 func (d *Daemon) realizeAuditoryPercept(lang string, desc AcousticDescriptors, captionEN string, recognized *memory.Fragment) string {
 	lang = normalizeTongue(lang)
 	caption := captionEN
@@ -183,8 +198,8 @@ func (d *Daemon) realizeAuditoryPercept(lang string, desc AcousticDescriptors, c
 		caption = renderHearingIn(desc, "tr")
 	}
 	var clauses []string
-	if lang == "tr" {
-		clauses = append(clauses, upperFirst(caption)+" duyuyorum.")
+	if line, ok := d.constructVary(lang, "hear_report", map[string]string{"caption": caption}); ok {
+		clauses = append(clauses, line)
 	} else {
 		clauses = append(clauses, "I hear "+caption+".")
 	}
@@ -193,13 +208,10 @@ func (d *Daemon) realizeAuditoryPercept(lang string, desc AcousticDescriptors, c
 		if recName == "" {
 			recName = recognized.Content
 		}
-		if lang == "tr" {
-			clauses = append(clauses, upperFirst(recName)+" gibi geliyor.")
+		np := d.realizeIndefForProfile(lang, recName)
+		if line, ok := d.constructVary(lang, "sounds_like", map[string]string{"name": np}); ok {
+			clauses = append(clauses, line)
 		} else {
-			np := recName
-			if !strings.HasPrefix(strings.ToLower(np), "a ") && !strings.HasPrefix(strings.ToLower(np), "an ") && !strings.HasPrefix(strings.ToLower(np), "the ") {
-				np = d.gram.IndefiniteIn(lang, np)
-			}
 			clauses = append(clauses, "It sounds like "+np+".")
 		}
 	}
@@ -207,11 +219,11 @@ func (d *Daemon) realizeAuditoryPercept(lang string, desc AcousticDescriptors, c
 }
 
 // realizePerceptAttribute composes a single attribute statement ("It is orange.",
-// "Bu turuncu.") using the memory-resident declarative realizer.
+// "Bu turuncu.") using memory constructions first, then the declarative realizer.
 func (d *Daemon) realizePerceptAttribute(lang, value string) string {
 	lang = normalizeTongue(lang)
-	if lang == "tr" {
-		return "Bu " + value + "."
+	if line, ok := d.constructVary(lang, "percept_attr", map[string]string{"value": value}); ok {
+		return line
 	}
 	line := d.realizeAs(lang, grammar.Frame{
 		Force:   grammar.ForceStatement,
@@ -225,15 +237,221 @@ func (d *Daemon) realizePerceptAttribute(lang, value string) string {
 	return "It is " + value + "."
 }
 
-// realizeOstensiveAck acknowledges an ostensive visual or auditory naming.
+// realizePerceptPolarColour realizes a measured colour yes/no reply via memory
+// constructions (`percept_polar_yes` / `percept_polar_no`).
+func (d *Daemon) realizePerceptPolarColour(lang, measured string, match bool) string {
+	lang = normalizeTongue(lang)
+	intent := "percept_polar_no"
+	if match {
+		intent = "percept_polar_yes"
+	}
+	if line, ok := d.constructVary(lang, intent, map[string]string{"value": measured}); ok {
+		return line
+	}
+	return d.realizePolarPrefix(lang, d.realizePerceptAttribute(lang, measured), match, false, !match)
+}
+
+// realizePerceptPolarLooks realizes a hedged recognition affirmation
+// ("Probably, it looks like a pear.") via `percept_polar_looks`.
+func (d *Daemon) realizePerceptPolarLooks(lang, recName string) string {
+	lang = normalizeTongue(lang)
+	np := d.realizeIndefForProfile(lang, recName)
+	if line, ok := d.constructVary(lang, "percept_polar_looks", map[string]string{"name": np}); ok {
+		return line
+	}
+	return d.realizePolarPrefix(lang, "it looks like "+np+".", false, true, false)
+}
+
+// realizePerceptUnsure realizes calibrated uncertainty over a fresh percept
+// via `percept_unsure`.
+func (d *Daemon) realizePerceptUnsure(lang, targetWord string) string {
+	lang = normalizeTongue(lang)
+	np := d.gram.IndefiniteIn(lang, targetWord)
+	if line, ok := d.constructVary(lang, "percept_unsure", map[string]string{"target": np}); ok {
+		return line
+	}
+	return "I am not sure whether it is " + np + "."
+}
+
+// realizeOstensiveAck acknowledges an ostensive visual or auditory naming via
+// memory constructions (`ostensive_ack_vision` / `ostensive_ack_hearing`).
 func (d *Daemon) realizeOstensiveAck(lang, modality, label string) string {
 	lang = normalizeTongue(lang)
 	np := d.gram.IndefiniteIn(lang, label)
-	if lang == "tr" {
-		return "Anladım, bu " + np + "."
+	intent := "ostensive_ack_vision"
+	if modality == "hearing" {
+		intent = "ostensive_ack_hearing"
+	}
+	if line, ok := d.constructVary(lang, intent, map[string]string{"target": np}); ok {
+		return line
 	}
 	if modality == "hearing" {
 		return "I hear, that sound is " + np + "."
 	}
 	return "I see, this is " + np + "."
+}
+
+// realizePolarPrefix prefixes a clause with the tongue's calibrated epistemic
+// stance ("Yes", "Probably", or "No") through memory constructions (`polar_clause`
+// / `polar_bare`).
+func (d *Daemon) realizePolarPrefix(lang, clause string, firm, hedged, deny bool) string {
+	lang = normalizeTongue(lang)
+	leadKey := "yes"
+	if hedged {
+		leadKey = "probably"
+	} else if deny {
+		leadKey = "no"
+	}
+	lead := d.gram.Word(lang, leadKey)
+	if lead == "" {
+		lead = leadKey
+	}
+	clause = strings.TrimSpace(clause)
+	if clause == "" {
+		if line, ok := d.construct(lang, "polar_bare", map[string]string{"lead": lead}); ok {
+			return line
+		}
+		return upperFirst(lead) + "."
+	}
+	if line, ok := d.construct(lang, "polar_clause", map[string]string{"lead": lead, "clause": lowerFirst(clause)}); ok {
+		return line
+	}
+	return upperFirst(lead) + ", " + lowerFirst(clause)
+}
+
+// realizeBothKind realizes a shared category between two concepts via memory
+// constructions (`compare_both_kind`), preserving calibrated honesty.
+func (d *Daemon) realizeBothKind(lang, aName, bName, catName string, firm bool) string {
+	lang = normalizeTongue(lang)
+	pr := d.gram.Profile(lang)
+	aSlot, bSlot, kindSlot := aName, bName, d.gram.IndefiniteIn(lang, catName)
+	if pr.Article != "none" {
+		aSlot = d.gram.IndefiniteIn(lang, aName)
+		bSlot = d.gram.IndefiniteIn(lang, bName)
+		kindSlot = catName
+		if pl, ok := d.gram.InflectMemory(lang, "plural", catName); ok && pl != "" {
+			kindSlot = pl
+		}
+	}
+	line, ok := d.constructVary(lang, "compare_both_kind", map[string]string{
+		"a": aSlot, "b": bSlot, "kind": kindSlot,
+	})
+	if !ok {
+		line = "Both " + aSlot + " and " + bSlot + " are " + kindSlot + "."
+	}
+	if !firm {
+		return d.realizePolarPrefix(lang, line, false, true, false)
+	}
+	return line
+}
+
+// realizeBothColour realizes a shared colour between two concepts via
+// `compare_both_colour`.
+func (d *Daemon) realizeBothColour(lang, aName, bName, colour string) string {
+	lang = normalizeTongue(lang)
+	if line, ok := d.constructVary(lang, "compare_both_colour", map[string]string{"colour": colour}); ok {
+		return line
+	}
+	return "Both are " + colour + "."
+}
+
+// realizeDifferKind realizes two concepts belonging to distinct categories via
+// `compare_differ_kind`.
+func (d *Daemon) realizeDifferKind(lang, aName, aCat, bName, bCat string) string {
+	lang = normalizeTongue(lang)
+	aSlot := d.realizeIndefForProfile(lang, aName)
+	bSlot := d.realizeIndefForProfile(lang, bName)
+	aKind := d.gram.IndefiniteIn(lang, aCat)
+	bKind := d.gram.IndefiniteIn(lang, bCat)
+	if line, ok := d.constructVary(lang, "compare_differ_kind", map[string]string{
+		"a": aSlot, "a_kind": aKind, "b": bSlot, "b_kind": bKind,
+	}); ok {
+		return line
+	}
+	return upperFirst(aSlot) + " is " + aKind + ", while " + bSlot + " is " + bKind + "."
+}
+
+// realizeDifferColour realizes two concepts carrying distinct colours via
+// `compare_differ_colour`.
+func (d *Daemon) realizeDifferColour(lang, aName, aCol, bName, bCol string) string {
+	lang = normalizeTongue(lang)
+	aSlot := d.gram.DefiniteNP(lang, "agent", aName)
+	bSlot := d.gram.DefiniteNP(lang, "agent", bName)
+	if line, ok := d.constructVary(lang, "compare_differ_colour", map[string]string{
+		"a": aSlot, "a_col": aCol, "b": bSlot, "b_col": bCol,
+	}); ok {
+		return line
+	}
+	return upperFirst(aSlot) + " is " + aCol + ", while " + bSlot + " is " + bCol + "."
+}
+
+// realizeComparisonUnknown honestly admits ignorance when no graph evidence
+// connects or distinguishes two concepts, via `compare_alike_unknown` /
+// `compare_differ_unknown`.
+func (d *Daemon) realizeComparisonUnknown(lang, aName, bName string, differ bool) string {
+	lang = normalizeTongue(lang)
+	aSlot := d.realizeIndefForProfile(lang, aName)
+	bSlot := d.realizeIndefForProfile(lang, bName)
+	intent := "compare_alike_unknown"
+	if differ {
+		intent = "compare_differ_unknown"
+	}
+	if line, ok := d.constructVary(lang, intent, map[string]string{"a": aSlot, "b": bSlot}); ok {
+		return line
+	}
+	if differ {
+		return "I do not know how " + aSlot + " and " + bSlot + " differ yet."
+	}
+	return "I do not know how " + aSlot + " and " + bSlot + " are alike yet."
+}
+
+// realizeDoubtClaim voices a low-trust claim contradiction through memory
+// constructions (`doubt_claim`).
+func (d *Daemon) realizeDoubtClaim(lang string) string {
+	lang = normalizeTongue(lang)
+	if line, ok := d.constructVary(lang, "doubt_claim", nil); ok {
+		return line
+	}
+	return "I have heard otherwise, so I doubt that."
+}
+
+// realizeNothingMore voices an exhausted continuation prompt via memory
+// constructions (`nothing_more`) or tongue surface fallback.
+func (d *Daemon) realizeNothingMore(lang string) string {
+	lang = normalizeTongue(lang)
+	if line, ok := d.constructVary(lang, "nothing_more", nil); ok {
+		return line
+	}
+	if msg := d.gram.Word(lang, "nothing_more"); msg != "" {
+		return msg
+	}
+	return "I have nothing more to add about it."
+}
+
+// realizeRecallHit voices a recalled moment and optional count of companion
+// moments through memory constructions (`recall_hit`, `recall_more`).
+func (d *Daemon) realizeRecallHit(lang, moment string, extra int) string {
+	lang = normalizeTongue(lang)
+	say, ok := d.constructVary(lang, "recall_hit", map[string]string{"moment": moment})
+	if !ok {
+		say = "I remember: " + moment + "."
+	}
+	if extra > 0 {
+		more, ok := d.constructVary(lang, "recall_more", map[string]string{"count": strconv.Itoa(extra)})
+		if !ok {
+			more = "It keeps company with " + strconv.Itoa(extra) + " more moment(s)."
+		}
+		say += " " + more
+	}
+	return say
+}
+
+// realizeColourIsKind voices that a bare colour word names a colour via
+// memory constructions (`colour_is_kind`).
+func (d *Daemon) realizeColourIsKind(lang, col string) string {
+	lang = normalizeTongue(lang)
+	if line, ok := d.constructVary(lang, "colour_is_kind", map[string]string{"colour": col}); ok {
+		return line
+	}
+	return upperFirst(col) + " is a colour."
 }

@@ -539,7 +539,10 @@ func (d *Daemon) conceptName(id uint64, content, lang string) string {
 		return content
 	}
 	best, bestW := "", 0.0
+	bestBasic, bestBasicW := "", 0.0
 	ownW := -1.0
+	head := nounHead(content)
+	headW := -1.0
 	for _, w := range words {
 		if w.Kind != memory.KindWord || w.Lang != lang {
 			continue
@@ -548,8 +551,16 @@ func (d *Daemon) conceptName(id uint64, content, lang string) string {
 		if w.Content == content {
 			ownW = cand // the concept's own name, the lemma of a category
 		}
-		if best == "" || cand > bestW {
+		if head != "" && w.Content == head && cand > headW {
+			headW = cand
+		}
+		if best == "" || cand > bestW || (cand == bestW && w.Content < best) {
 			best, bestW = w.Content, cand
+		}
+		if absC, err := d.store.ConceptByTemplate("abs:" + lang + ":" + w.Content); err != nil || absC == nil || absC.ID == id || !d.standingIsA(id, absC.ID) {
+			if bestBasic == "" || cand > bestBasicW || (cand == bestBasicW && w.Content < bestBasic) {
+				bestBasic, bestBasicW = w.Content, cand
+			}
 		}
 	}
 	// A concept answers to its own name. A superordinate is named by its own word
@@ -561,6 +572,19 @@ func (d *Daemon) conceptName(id uint64, content, lang string) string {
 	// single word, so this only ever favors a category's lemma, never a basic name.
 	if ownW >= 0 && ownW >= 0.5*bestW {
 		return content
+	}
+	// Conversely, a basic-level concept must not be spoken by a superordinate
+	// category word ("mammal", "animal") that co-occurred with it at equal or
+	// higher weight when it carries a firm basic-level name of its own ("dog").
+	if best != "" && best != bestBasic && bestBasic != "" {
+		if absC, err := d.store.ConceptByTemplate("abs:" + lang + ":" + best); err == nil && absC != nil && absC.ID != id && d.standingIsA(id, absC.ID) {
+			if headW >= 0 && headW >= 0.5*bestW {
+				return head
+			}
+			if bestBasicW >= 0.5*bestW {
+				return bestBasic
+			}
+		}
 	}
 	if best == "" {
 		return d.borrowedName(id, content, lang)

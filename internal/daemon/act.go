@@ -452,6 +452,30 @@ func (d *Daemon) construct(lang, intent string, slots map[string]string) (string
 	return d.gram.Construct(lang, intent, slots, d.chem.Snapshot())
 }
 
+// constructVary realizes an intent through memory constructions, rotating
+// across closely weighted peer variants across turns and recording the chosen
+// construction on the glass-box compose trail.
+func (d *Daemon) constructVary(lang, intent string, slots map[string]string) (string, bool) {
+	if lang == "" {
+		lang = "en"
+	}
+	key := lang + ":" + intent
+	avoid := ""
+	if d.lastCxnVariant != nil {
+		avoid = d.lastCxnVariant[key]
+	}
+	line, variant, ok := d.gram.ConstructVary(lang, intent, slots, d.chem.Snapshot(), avoid)
+	if !ok {
+		return "", false
+	}
+	if d.lastCxnVariant == nil {
+		d.lastCxnVariant = map[string]string{}
+	}
+	d.lastCxnVariant[key] = variant
+	d.event(events.Event{Ev: "compose", Tpl: intent + ":" + variant})
+	return line, true
+}
+
 // compose renders a layered message by recursive slot-filling, a sentence
 // built from constructions that were each seeded on their own. The
 // composition that built it lands on the trail, so the utterance reads
@@ -466,4 +490,25 @@ func (d *Daemon) compose(lang string, m grammar.Message) (string, bool) {
 		d.event(events.Event{Ev: "compose", Tpl: strings.Join(trace, " + ")})
 	}
 	return line, ok
+}
+
+// composeVary renders a layered message with peer-variant rotation across turns.
+func (d *Daemon) composeVary(lang string, m grammar.Message) (string, bool) {
+	if lang == "" {
+		lang = "en"
+	}
+	line, trace, chosen, ok := d.gram.ComposeVary(lang, m, d.chem.Snapshot(), d.lastCxnVariant)
+	if !ok {
+		return "", false
+	}
+	if d.lastCxnVariant == nil {
+		d.lastCxnVariant = map[string]string{}
+	}
+	for k, v := range chosen {
+		d.lastCxnVariant[k] = v
+	}
+	if len(trace) > 0 {
+		d.event(events.Event{Ev: "compose", Tpl: strings.Join(trace, " + ")})
+	}
+	return line, true
 }

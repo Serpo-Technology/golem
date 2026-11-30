@@ -152,14 +152,17 @@ func turkishVerbStem(surface string) string {
 	return s
 }
 
-// aoristStemsTR lists the stems a Turkish aorist surface may reduce to: the
-// consonant stem under -Ar/-Ir ("içer" -> "iç", "bilir" -> "bil") and the
-// vowel stem under bare -r ("yer" -> "ye", "kovalar" -> "kovala"). Reverse
-// morphology over-generates, so the caller keeps only a candidate that
+// aoristStemsTR lists the stems a Turkish aorist, potential (-(y)Abilir), or
+// negative aorist/potential (-mAz / -(y)AmAz) surface may reduce to: the
+// consonant stem under -Ar/-Ir ("içer" -> "iç", "bilir" -> "bil"), the vowel
+// stem under bare -r ("yer" -> "ye", "kovalar" -> "kovala"), and modal stems
+// ("uçabilir" -> "uç", "kovalayabilir" -> "kovala", "uçamaz" -> "uç").
+// Reverse morphology over-generates, so the caller keeps only a candidate that
 // resolves to something the graph holds.
 func aoristStemsTR(surface string) []string {
-	r := []rune(strings.ToLower(surface))
-	if len(r) < 3 || r[len(r)-1] != 'r' {
+	low := strings.ToLower(surface)
+	r := []rune(low)
+	if len(r) < 3 {
 		return nil
 	}
 	vowelFinal := func(s []rune) bool {
@@ -170,17 +173,104 @@ func aoristStemsTR(surface string) []string {
 		return ok
 	}
 	var out []string
-	// -Ar/-Ir: the vowel belongs to the suffix and the stem ends in a consonant.
-	if _, ok := vowelsTR[r[len(r)-2]]; ok {
-		if stem := r[:len(r)-2]; len(stem) >= 2 && !vowelFinal(stem) {
-			out = append(out, string(stem))
+	seen := map[string]bool{}
+	add := func(s string) {
+		if len([]rune(s)) >= 2 && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+			if hard := unsoftenFinalTR(s); hard != s && !seen[hard] {
+				seen[hard] = true
+				out = append(out, hard)
+			}
 		}
 	}
-	// Bare -r rides a vowel-final stem.
-	if stem := r[:len(r)-1]; len(stem) >= 2 && vowelFinal(stem) {
-		out = append(out, string(stem))
+	addWithAorist := func(s string) {
+		add(s)
+		sr := []rune(s)
+		if len(sr) < 2 {
+			return
+		}
+		if vowelFinal(sr) {
+			add(s + "r")
+			return
+		}
+		add(s + harmony2(s) + "r")
+		add(s + harmony4(s) + "r")
+	}
+	// Potential -(y)Abilir and negative potential/aorist -(y)AmAz / -mAz.
+	for _, suf := range []string{"yabilir", "yebilir", "yamaz", "yemez"} {
+		if strings.HasSuffix(low, suf) {
+			stem := []rune(strings.TrimSuffix(low, suf))
+			if len(stem) >= 2 && vowelFinal(stem) {
+				addWithAorist(string(stem))
+			}
+		}
+	}
+	for _, suf := range []string{"abilir", "ebilir", "amaz", "emez"} {
+		if strings.HasSuffix(low, suf) {
+			stem := []rune(strings.TrimSuffix(low, suf))
+			if len(stem) >= 2 && !vowelFinal(stem) {
+				addWithAorist(string(stem))
+			}
+		}
+	}
+	for _, suf := range []string{"maz", "mez"} {
+		if strings.HasSuffix(low, suf) {
+			stem := []rune(strings.TrimSuffix(low, suf))
+			if len(stem) >= 2 {
+				addWithAorist(string(stem))
+			}
+		}
+	}
+	if r[len(r)-1] == 'r' {
+		// -Ar/-Ir: the vowel belongs to the suffix and the stem ends in a consonant.
+		if _, ok := vowelsTR[r[len(r)-2]]; ok {
+			if stem := r[:len(r)-2]; len(stem) >= 2 && !vowelFinal(stem) {
+				add(string(stem))
+			}
+		}
+		// Bare -r rides a vowel-final stem.
+		if stem := r[:len(r)-1]; len(stem) >= 2 && vowelFinal(stem) {
+			add(string(stem))
+		}
 	}
 	return out
+}
+
+// TurkishNegatedVerbStems returns candidate positive stems (plus regular aorist
+// forms) when a Turkish verb surface carries a negative suffix (-mAz, -(y)AmAz, -mAdI).
+func TurkishNegatedVerbStems(surface string) ([]string, bool) {
+	low := strings.ToLower(strings.TrimSpace(surface))
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if len([]rune(s)) >= 2 && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+			if hard := unsoftenFinalTR(s); hard != s && !seen[hard] {
+				seen[hard] = true
+				out = append(out, hard)
+			}
+		}
+	}
+	addWithAorist := func(s string) {
+		add(s)
+		if len([]rune(s)) < 2 {
+			return
+		}
+		if endsVowelTR(s) {
+			add(s + "r")
+			return
+		}
+		add(s + harmony2(s) + "r")
+		add(s + harmony4(s) + "r")
+	}
+	for _, suf := range []string{"yamaz", "yemez", "amaz", "emez", "maz", "mez", "madı", "medi"} {
+		if strings.HasSuffix(low, suf) {
+			addWithAorist(strings.TrimSuffix(low, suf))
+		}
+	}
+	return out, len(out) > 0
 }
 
 // endsPastTR reports whether a form ends in the Turkish past-tense suffix -DI, the
@@ -585,11 +675,12 @@ func (p *Params) trCopularQuestionParts(tokens []string) (member, cat string, ok
 	if len(nom) != 2 {
 		return "", "", false // a predicate nominal is exactly a subject and a complement
 	}
-	for _, tok := range nom {
+	for i, tok := range nom {
 		if stripCaseTR(tok) != tok {
 			return "", "", false // a cased word is a locative or possessive ground, not a nominal predicate
 		}
-		if p.category("tr", tok) != "" {
+		cat := p.category("tr", tok)
+		if cat != "" && !(i == 0 && cat == catPro) {
 			return "", "", false // a verb, relator, negator, or particle: not a plain nominal predication
 		}
 	}
