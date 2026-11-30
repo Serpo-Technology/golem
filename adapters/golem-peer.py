@@ -34,6 +34,8 @@ def sign(req):
     env = os.environ.copy()
     if "GOLEM_PEER_PRIVATE_KEY" in env and "GOLEM_PRIVATE_KEY" not in env:
         env["GOLEM_PRIVATE_KEY"] = env["GOLEM_PEER_PRIVATE_KEY"]
+    if "GOLEM_PEER_PRIVATE_KEY_FILE" in env and "GOLEM_PRIVATE_KEY_FILE" not in env:
+        env["GOLEM_PRIVATE_KEY_FILE"] = env["GOLEM_PEER_PRIVATE_KEY_FILE"]
     out = subprocess.run([binary, "sign"], input=json.dumps(req).encode(),
                          capture_output=True, env=env)
     if out.returncode != 0:
@@ -48,7 +50,8 @@ def send_tell(addr, source, content, lang=""):
         req["lang"] = lang
     with socket.create_connection((host, int(port)), timeout=20) as s:
         s.sendall(sign(req) + b"\n")
-        line = s.makefile("rb").readline()
+        with s.makefile("rb") as mf:
+            line = mf.readline()
     return json.loads(line.decode("utf-8", errors="replace")) if line else {}
 
 
@@ -115,47 +118,57 @@ def ask_peer(backend, model, cmd_str, question):
     raise RuntimeError(f"unsupported backend: {backend}")
 
 
-def clean_reply(text):
+def clean_sentences(text):
     line = " ".join(text.replace("\n", " ").split()).strip()
-    # Keep at most the first two sentences so GOLEM parses cleanly.
-    parts = [p.strip() for p in line.split(".") if p.strip()]
-    if not parts:
-        return ""
-    return ". ".join(parts[:2]) + "."
+    # Split into up to two short declarative sentences so GOLEM parses each clause cleanly.
+    parts = [p.strip(" !?") for p in line.replace("!", ".").split(".") if p.strip(" !?")]
+    return parts[:2]
 
 
-def run(addr, source, backend, model, cmd_str, cooldown, dry_run):
+def run(addr, source, backend, model, cmd_str, cooldown, dry_run, max_replies=0):
     host, port = addr.rsplit(":", 1)
     answered = {}
+    replies = 0
     print(f"golem-peer: watching {addr} as source={source!r} via {backend}", flush=True)
     while True:
         try:
             with socket.create_connection((host, int(port)), timeout=20) as s:
                 s.settimeout(None)
-                s.sendall(sign({"cmd": "subscribe"}) + b"\n")
-                for raw in s.makefile("rb"):
-                    try:
-                        ev = json.loads(raw.decode("utf-8", errors="replace"))
-                    except json.JSONDecodeError:
-                        continue
-                    if ev.get("ev") != "say":
-                        continue
-                    text = (ev.get("tpl") or ev.get("cue") or "").strip()
-                    if not is_curiosity_question(text):
-                        continue
-                    now = time.time()
-                    if now - answered.get(text, 0) < cooldown:
-                        continue
-                    answered[text] = now
-                    print(f"golem> {text}", flush=True)
-                    reply = clean_reply(ask_peer(backend, model, cmd_str, text))
-                    if not reply:
-                        continue
-                    print(f"{source}> {reply}", flush=True)
-                    if not dry_run:
-                        resp = send_tell(addr, source, reply)
-                        if resp.get("say"):
-                            print(f"golem> {resp['say']}", flush=True)
+                s.sendall(sign({"cmd": "subscribe", "source": source}) + b"\n")
+                with s.makefile("rb") as mf:
+                    for raw in mf:
+                        try:
+                            ev = json.loads(raw.decode("utf-8", errors="replace"))
+                        except json.JSONDecodeError:
+                            continue
+                        if ev.get("error"):
+                            raise RuntimeError(ev["error"])
+                        if ev.get("ev") != "say":
+                            continue
+                        text = (ev.get("tpl") or ev.get("cue") or "").strip()
+                        if not is_curiosity_question(text):
+                            continue
+                        now = time.time()
+                        if now - answered.get(text, 0) < cooldown:
+                            continue
+                        answered[text] = now
+                        print(f"golem> {text}", flush=True)
+                        sents = clean_sentences(ask_peer(backend, model, cmd_str, text))
+                        if not sents:
+                            continue
+                        for sent in sents:
+                            print(f"{source}> {sent}", flush=True)
+                            if not dry_run:
+                                resp = send_tell(addr, source, sent)
+                                if resp.get("error"):
+                                    print(f"[peer] tell error: {resp['error']}", file=sys.stderr, flush=True)
+                                elif resp.get("say"):
+                                    print(f"golem> {resp['say']}", flush=True)
+                        replies += 1
+                        if max_replies > 0 and replies >= max_replies:
+                            return
+                # EOF from daemon without an explicit error: back off before reconnecting.
+                time.sleep(1)
         except KeyboardInterrupt:
             return
         except Exception as err:
@@ -171,9 +184,10 @@ def main():
     ap.add_argument("--model", default="", help="model name for ollama/openai/gemini")
     ap.add_argument("--cmd", default="", help="shell command for --backend cmd")
     ap.add_argument("--cooldown", type=float, default=120.0, help="seconds before answering the same question again")
+    ap.add_argument("--max-replies", type=int, default=0, help="stop after answering N curiosity questions (0 = unlimited)")
     ap.add_argument("--dry-run", action="store_true", help="print peer answers without sending to GOLEM")
     args = ap.parse_args()
-    run(args.addr, args.source, args.backend, args.model, args.cmd, args.cooldown, args.dry_run)
+    run(args.addr, args.source, args.backend, args.model, args.cmd, args.cooldown, args.dry_run, args.max_replies)
 
 
 if __name__ == "__main__":
