@@ -108,30 +108,38 @@ pub struct Chem {
     pub adenosine: f64,
 }
 
+fn null_to_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Response {
     #[serde(default)]
     pub ok: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub error: String,
     pub status: Option<StatusInfo>,
     pub chem: Option<Chem>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub fragments: Vec<FragmentInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub links: Vec<LinkInfo>,
     pub observe: Option<ObserveResult>,
     pub decision: Option<DecisionInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub audit: Vec<AuditInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub concepts: Vec<ConceptInfo>,
     pub cognition: Option<CognitionInfo>,
     pub health: Option<Health>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub say: String,
     pub voice: Option<VoiceInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub senses: Vec<SenseInfo>,
     pub percept: Option<PerceptInfo>,
 }
@@ -140,7 +148,7 @@ pub struct Response {
 pub struct VoiceInfo {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub name: String,
 }
 
@@ -149,28 +157,30 @@ pub struct StatusInfo {
     #[serde(default)]
     pub pid: i32,
     #[serde(default)]
-    pub uptime_sec: i64,
+    pub uptime_sec: f64,
     #[serde(default)]
     pub fragments: i64,
+    #[serde(default)]
+    pub hot_fragments: i64,
     #[serde(default)]
     pub concepts: i64,
     #[serde(default)]
     pub words: i64,
     #[serde(default)]
-    pub working_set: i64,
-    #[serde(default)]
     pub sleeps: i64,
     #[serde(default)]
     pub chem: Chem,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub channels: HashMap<String, ChannelStat>,
     #[serde(default)]
-    pub voice: bool,
+    pub execute_enabled: bool,
     #[serde(default)]
+    pub voice_enabled: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
     pub voice_name: String,
     #[serde(default)]
     pub runtime_enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub goal: String,
 }
 
@@ -236,17 +246,17 @@ pub struct LinkInfo {
 pub struct ConceptInfo {
     #[serde(default)]
     pub id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub gloss: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub category: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub names: Vec<String>,
     #[serde(default)]
     pub grounded: i64,
     #[serde(default)]
     pub heat: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub features: Vec<String>,
 }
 
@@ -260,21 +270,21 @@ pub struct CognitionInfo {
     pub floor: f64,
     #[serde(default)]
     pub above_floor: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub universal: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub held: Vec<BeliefInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub promoted: Vec<BeliefInfo>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BeliefInfo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub agent: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub rel: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub patient: String,
     #[serde(default)]
     pub conf: f64,
@@ -286,9 +296,9 @@ pub struct BeliefInfo {
 pub struct Health {
     #[serde(default)]
     pub concepts: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub duplicates: Vec<DupConcept>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub promiscuous: Vec<LooseWord>,
 }
 
@@ -741,5 +751,35 @@ mod tests {
         sign_request(&key, &mut req).unwrap();
         assert!(!req.sig.is_empty());
         assert_eq!(B64.decode(&req.sig).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn decodes_go_status_with_float_uptime_and_null_collections() {
+        let raw = r#"{"ok":true,"status":{"pid":1,"uptime_sec":31371.904030951,"fragments":11544,"hot_fragments":256,"concepts":1880,"words":2270,"channels":null,"sleeps":0,"chem":{"Dopamine":0.2,"Noradrenaline":0.1,"Serotonin":0.5,"Oxytocin":0.5,"Adenosine":0.04},"voice_enabled":true},"fragments":null,"concepts":null}"#;
+        let resp: Response = serde_json::from_str(raw).unwrap();
+        assert!(resp.ok);
+        let st = resp.status.unwrap();
+        assert!((st.uptime_sec - 31371.904).abs() < 0.01);
+        assert!(st.voice_enabled);
+        assert_eq!(st.concepts, 1880);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_daemon_all_endpoints_decode() {
+        let c = WireClient::from_saved();
+        for cmd in ["status", "senses", "concepts", "cognition", "health", "audit", "dump"] {
+            let r = c.call(Request {
+                cmd: cmd.to_string(),
+                ..Default::default()
+            });
+            assert!(r.is_ok(), "cmd {cmd} failed: {:?}", r.err());
+        }
+        let r = c.call(Request {
+            cmd: "recall".to_string(),
+            query: "wolf".to_string(),
+            ..Default::default()
+        });
+        assert!(r.is_ok(), "recall failed: {:?}", r.err());
     }
 }

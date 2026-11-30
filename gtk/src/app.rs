@@ -1414,7 +1414,7 @@ impl GolemApp {
                 "{} concepts · {} memories · {}",
                 s.concepts,
                 s.fragments,
-                format_uptime(s.uptime_sec)
+                format_uptime(s.uptime_sec as i64)
             )
         });
 
@@ -3262,7 +3262,11 @@ impl GolemApp {
                                 .as_ref()
                                 .map(|s| s.runtime_enabled)
                                 .unwrap_or(false);
-                            let voice_on = self.status.as_ref().map(|s| s.voice).unwrap_or(false);
+                            let voice_on = self
+                                .status
+                                .as_ref()
+                                .map(|s| s.voice_enabled)
+                                .unwrap_or(false);
                             div()
                                 .flex()
                                 .flex_col()
