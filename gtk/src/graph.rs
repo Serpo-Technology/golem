@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 pub struct GraphNode {
     pub id: u64,
     pub label: String,
+    pub full_label: String,
     pub kind: String,
     pub category: String,
     pub channel: String,
@@ -15,6 +16,14 @@ pub struct GraphNode {
     pub degree: usize,
     pub x: f32, // normalized [-1, 1]
     pub y: f32, // normalized [-1, 1]
+}
+
+#[derive(Clone, Debug)]
+pub struct NeighborEdge {
+    pub rel: String,
+    pub target: String,
+    pub outgoing: bool,
+    pub weight: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +37,7 @@ pub struct GraphEdge {
 pub struct MemoryGraph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    pub neighbors_by_id: HashMap<u64, Vec<NeighborEdge>>,
     pub selected: Option<usize>,
     pub zoom: f32,
     pub pan_x: f32,
@@ -98,7 +108,8 @@ impl MemoryGraph {
             .map(|(i, f)| {
                 let r = ((i as f32 + 0.5) / n).sqrt() * 0.88;
                 let theta = i as f32 * golden;
-                let mut label = f.content.clone();
+                let full_label = f.content.clone();
+                let mut label = full_label.clone();
                 if label.len() > 26 {
                     label.truncate(25);
                     label.push('…');
@@ -106,6 +117,7 @@ impl MemoryGraph {
                 GraphNode {
                     id: f.id,
                     label,
+                    full_label,
                     kind: if f.kind.is_empty() {
                         "episodic".to_string()
                     } else {
@@ -120,6 +132,45 @@ impl MemoryGraph {
                 }
             })
             .collect();
+
+        let all_labels: HashMap<u64, String> = fragments
+            .iter()
+            .map(|f| (f.id, f.content.clone()))
+            .collect();
+        self.neighbors_by_id.clear();
+        for l in links {
+            if l.from == l.to {
+                continue;
+            }
+            if id_to_idx.contains_key(&l.from)
+                && let Some(target) = all_labels.get(&l.to)
+            {
+                self.neighbors_by_id.entry(l.from).or_default().push(NeighborEdge {
+                    rel: l.rel.clone(),
+                    target: target.clone(),
+                    outgoing: true,
+                    weight: l.weight,
+                });
+            }
+            if id_to_idx.contains_key(&l.to)
+                && let Some(src) = all_labels.get(&l.from)
+            {
+                self.neighbors_by_id.entry(l.to).or_default().push(NeighborEdge {
+                    rel: l.rel.clone(),
+                    target: src.clone(),
+                    outgoing: false,
+                    weight: l.weight,
+                });
+            }
+        }
+        for list in self.neighbors_by_id.values_mut() {
+            list.sort_by(|a, b| {
+                b.weight
+                    .partial_cmp(&a.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            list.truncate(24);
+        }
 
         let mut seen = HashSet::new();
         self.edges.clear();

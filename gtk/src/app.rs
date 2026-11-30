@@ -87,9 +87,10 @@ pub struct GolemApp {
     // Chat state
     turns: Vec<ChatTurn>,
     chat_input: Entity<TextareaState>,
-    chat_lang: String, // "" (en), "tr", "la"
+    chat_lang: String, // "" (en), "tr", "la", or any loaded memory pack code
     chat_source: String,
     pending_attachments: Vec<PendingAttachment>,
+    replying_to_question: Option<String>,
     voice_aloud: bool,
     last_reply: String,
     last_reply_at: Option<Instant>,
@@ -98,11 +99,14 @@ pub struct GolemApp {
     senses: Vec<SenseInfo>,
     obs_channel: Entity<InputState>,
     obs_content: Entity<InputState>,
+    auto_camera: bool,
     vision_say: String,
     vision_features: Vec<String>,
     vision_motion: Vec<String>,
+    vision_name_input: Entity<InputState>,
     hearing_say: String,
     hearing_features: Vec<String>,
+    hearing_name_input: Entity<InputState>,
 
     // Memory state
     search_input: Entity<InputState>,
@@ -145,6 +149,12 @@ pub struct GolemApp {
     retune_file: Entity<InputState>,
     retune_const: Entity<InputState>,
     retune_val: Entity<InputState>,
+    code_target_input: Entity<InputState>,
+    code_patch_file: Entity<InputState>,
+    code_patch_func: Entity<InputState>,
+    code_patch_kind: String, // "synth" | "guard" | "return"
+    code_patch_args: Entity<InputState>,
+    code_reply: String,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -185,6 +195,22 @@ impl GolemApp {
         let retune_file = cx.new(|cx| InputState::new(window, cx).default_value("internal/daemon/experiment.go"));
         let retune_const = cx.new(|cx| InputState::new(window, cx).default_value("experimentConf"));
         let retune_val = cx.new(|cx| InputState::new(window, cx).default_value("0.6"));
+        let vision_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("e.g. \"an apple\" or \"the one on the left is a pear\"")
+        });
+        let hearing_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("e.g. \"a chime\" or \"a whistle\"")
+        });
+        let code_target_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value("internal/attention")
+                .placeholder("Package path or function name (e.g. internal/attention or Predictor.Surprise)")
+        });
+        let code_patch_file = cx.new(|cx| InputState::new(window, cx).placeholder("Relative .go path inside source_path"));
+        let code_patch_func = cx.new(|cx| InputState::new(window, cx).placeholder("Function or Receiver.Method"));
+        let code_patch_args = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Examples (-3=3,-1=1,2=2,5=5) or cond|returnStmt")
+        });
 
         let mut subs = Vec::new();
         // Submit chat on plain Enter (Shift+Enter inserts newline).
@@ -237,17 +263,21 @@ impl GolemApp {
             chat_lang: String::new(),
             chat_source: String::new(),
             pending_attachments: Vec::new(),
+            replying_to_question: None,
             voice_aloud: false,
             last_reply: String::new(),
             last_reply_at: None,
             senses: Vec::new(),
             obs_channel,
             obs_content,
+            auto_camera: false,
             vision_say: String::new(),
             vision_features: Vec::new(),
             vision_motion: Vec::new(),
+            vision_name_input,
             hearing_say: String::new(),
             hearing_features: Vec::new(),
+            hearing_name_input,
             search_input,
             search_results: Vec::new(),
             searched: false,
@@ -281,10 +311,17 @@ impl GolemApp {
             retune_file,
             retune_const,
             retune_val,
+            code_target_input,
+            code_patch_file,
+            code_patch_func,
+            code_patch_kind: "synth".to_string(),
+            code_patch_args,
+            code_reply: String::new(),
             _subscriptions: subs,
         };
 
         app.refresh_status(cx);
+        app.load_langs(cx);
         app.start_polling(cx);
         app
     }
@@ -319,6 +356,9 @@ impl GolemApp {
                     app.drain_live_events(cx);
                     if ticks % 8 == 0 {
                         app.refresh_status(cx);
+                    }
+                    if ticks % 10 == 0 && app.auto_camera && !app.busy {
+                        app.sense_capture_visual("camera", cx);
                     }
                 });
                 if ok.is_err() {
@@ -448,6 +488,7 @@ impl GolemApp {
         if text.is_empty() && atts.is_empty() {
             return;
         }
+        self.replying_to_question = None;
         self.chat_input
             .update(cx, |st, cx| st.set_value("", window, cx));
 
@@ -1436,6 +1477,163 @@ impl GolemApp {
         .detach();
     }
 
+    fn ask_concept_in_chat(&mut self, term: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let clean = term.trim().trim_start_matches("a ").trim_start_matches("an ");
+        let prompt = if clean.is_empty() {
+            return;
+        } else {
+            format!("What is {clean}?")
+        };
+        self.section = NavSection::Chat;
+        self.send_starter(&prompt, window, cx);
+    }
+
+    fn teach_sensory_name(&mut self, visual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = if visual {
+            let s = self.vision_name_input.read(cx).value().trim().to_string();
+            self.vision_name_input
+                .update(cx, |st, cx| st.set_value("", window, cx));
+            s
+        } else {
+            let s = self.hearing_name_input.read(cx).value().trim().to_string();
+            self.hearing_name_input
+                .update(cx, |st, cx| st.set_value("", window, cx));
+            s
+        };
+        if raw.is_empty() {
+            return;
+        }
+        let low = raw.to_lowercase();
+        let utterance = if low.starts_with("this ")
+            || low.starts_with("that ")
+            || low.starts_with("the ")
+            || low.starts_with("bu ")
+            || low.starts_with("şu ")
+            || low.starts_with("soldaki")
+            || low.starts_with("sağdaki")
+        {
+            raw
+        } else if visual {
+            if self.chat_lang == "tr" {
+                format!("bu {raw}")
+            } else {
+                format!("this is {raw}")
+            }
+        } else if self.chat_lang == "tr" {
+            format!("bu ses {raw}")
+        } else {
+            format!("that sound is {raw}")
+        };
+        let lang = self.chat_lang.clone();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    client.call(Request {
+                        cmd: "tell".to_string(),
+                        content: utterance,
+                        lang,
+                        ..Default::default()
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(resp) => {
+                        let say = resp.say.trim().to_string();
+                        if visual {
+                            if !say.is_empty() {
+                                app.vision_say = say.clone();
+                            }
+                        } else if !say.is_empty() {
+                            app.hearing_say = say.clone();
+                        }
+                        app.banner_notice = Some(if !say.is_empty() {
+                            say
+                        } else {
+                            "Sensory prototype updated.".to_string()
+                        });
+                        app.banner_error = None;
+                        app.refresh_status(cx);
+                    }
+                    Err(e) => app.banner_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_code_cmd(&mut self, arg: &'static str, cx: &mut Context<Self>) {
+        let query = self.code_target_input.read(cx).value().trim().to_string();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    client.call(Request {
+                        cmd: "code".to_string(),
+                        arg: arg.to_string(),
+                        query,
+                        ..Default::default()
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(r) => {
+                        app.code_reply = r.say;
+                        app.banner_error = None;
+                    }
+                    Err(e) => app.banner_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_code_patch(&mut self, cx: &mut Context<Self>) {
+        let file = self.code_patch_file.read(cx).value().trim().to_string();
+        let func = self.code_patch_func.read(cx).value().trim().to_string();
+        let args = self.code_patch_args.read(cx).value().trim().to_string();
+        let kind = self.code_patch_kind.clone();
+        if file.is_empty() || func.is_empty() || args.is_empty() {
+            self.banner_error = Some("Patch needs a file, function name, and arguments/examples.".to_string());
+            cx.notify();
+            return;
+        }
+        let content = format!("{func}||{args}");
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    client.call(Request {
+                        cmd: "code".to_string(),
+                        arg: "patch".to_string(),
+                        command: kind,
+                        query: file,
+                        content,
+                        ..Default::default()
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(r) => {
+                        app.code_reply = r.say;
+                        app.banner_error = None;
+                    }
+                    Err(e) => app.banner_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // --- UI Builders ---
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1915,6 +2113,7 @@ impl GolemApp {
                                                     )
                                                 })
                                                 .when(turn.unprompted && turn.is_question, |el| {
+                                                    let q_text = turn.text.clone();
                                                     el.child(
                                                         div().mt_1().child(
                                                             Button::new(("reply-curious", idx))
@@ -1922,9 +2121,11 @@ impl GolemApp {
                                                                 .xsmall()
                                                                 .label("Answer question")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.replying_to_question = Some(q_text.clone());
                                                                     this.chat_input.update(cx, |st, cx| {
                                                                         st.focus(window, cx);
                                                                     });
+                                                                    cx.notify();
                                                                 })),
                                                         ),
                                                     )
@@ -1962,6 +2163,32 @@ impl GolemApp {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .when_some(self.replying_to_question.clone(), |el, q| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_lg()
+                                        .bg(theme.primary.opacity(0.10))
+                                        .border_1()
+                                        .border_color(theme.primary.opacity(0.25))
+                                        .text_xs()
+                                        .child(format!("Answering curiosity: {q}"))
+                                        .child(
+                                            Button::new("clear-curious-reply")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::X)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.replying_to_question = None;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                            })
                             .when(!self.pending_attachments.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -2056,20 +2283,36 @@ impl GolemApp {
                                                     })),
                                             )
                                             .child(div().w(px(1.0)).h(px(16.0)).bg(theme.border).mx_1())
-                                            .children([("", "EN"), ("tr", "TR"), ("la", "LA")].iter().enumerate().map(
-                                                |(i, (code, lbl))| {
-                                                    let active = self.chat_lang == *code;
-                                                    let code_s = (*code).to_string();
+                                            .children({
+                                                let mut langs: Vec<(String, String)> = vec![
+                                                    (String::new(), "EN".to_string()),
+                                                    ("tr".to_string(), "TR".to_string()),
+                                                    ("la".to_string(), "LA".to_string()),
+                                                ];
+                                                for tok in self.lang_list.split(',') {
+                                                    let code = tok.trim().to_lowercase();
+                                                    if !code.is_empty()
+                                                        && code != "en"
+                                                        && code != "tr"
+                                                        && code != "la"
+                                                        && !langs.iter().any(|(c, _)| c == &code)
+                                                    {
+                                                        let lbl = code.to_uppercase();
+                                                        langs.push((code, lbl));
+                                                    }
+                                                }
+                                                langs.into_iter().enumerate().map(|(i, (code_s, lbl))| {
+                                                    let active = self.chat_lang == code_s;
                                                     let btn = Button::new(("lang", i))
                                                         .xsmall()
-                                                        .label(*lbl)
+                                                        .label(lbl)
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.chat_lang = code_s.clone();
                                                             cx.notify();
                                                         }));
                                                     if active { btn.primary() } else { btn.ghost() }
-                                                },
-                                            ))
+                                                })
+                                            })
                                             .child(
                                                 {
                                                     let b = Button::new("chat-speak")
@@ -2265,7 +2508,22 @@ impl GolemApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sense_capture_visual("screen", cx);
                                         })),
-                                ),
+                                )
+                                .child({
+                                    let btn = Button::new("sense-auto-cam")
+                                        .small()
+                                        .icon(IconName::Video)
+                                        .label(if self.auto_camera {
+                                            "Auto Camera: ON (5s)"
+                                        } else {
+                                            "Auto Camera (5s)"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.auto_camera = !this.auto_camera;
+                                            cx.notify();
+                                        }));
+                                    if self.auto_camera { btn.primary() } else { btn.outline() }
+                                }),
                         )
                         .when(!self.vision_say.is_empty(), |el| {
                             el.child(
@@ -2292,7 +2550,26 @@ impl GolemApp {
                                                     Tag::secondary().small().child(f.clone())
                                                 })),
                                         )
-                                    }),
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .pt_1()
+                                            .border_t_1()
+                                            .border_color(theme.border.opacity(0.5))
+                                            .child(div().flex_1().child(Input::new(&self.vision_name_input)))
+                                            .child(
+                                                Button::new("sense-teach-vis")
+                                                    .outline()
+                                                    .small()
+                                                    .label("Teach Name")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.teach_sensory_name(true, window, cx);
+                                                    })),
+                                            ),
+                                    ),
                             )
                         }),
                     )
@@ -2346,7 +2623,26 @@ impl GolemApp {
                                                     Tag::secondary().small().child(f.clone())
                                                 })),
                                         )
-                                    }),
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .pt_1()
+                                            .border_t_1()
+                                            .border_color(theme.border.opacity(0.5))
+                                            .child(div().flex_1().child(Input::new(&self.hearing_name_input)))
+                                            .child(
+                                                Button::new("sense-teach-aud")
+                                                    .outline()
+                                                    .small()
+                                                    .label("Teach Sound")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.teach_sensory_name(false, window, cx);
+                                                    })),
+                                            ),
+                                    ),
                             )
                         }),
                     )
@@ -2641,7 +2937,12 @@ impl GolemApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
-                                .children(filtered.into_iter().map(|c| {
+                                .children(filtered.into_iter().enumerate().map(|(ci, c)| {
+                                    let ask_term = c
+                                        .names
+                                        .first()
+                                        .map(|n| n.split('(').next().unwrap_or(n).trim().to_string())
+                                        .unwrap_or_else(|| c.gloss.clone());
                                     div()
                                         .px_3()
                                         .py_2()
@@ -2650,26 +2951,59 @@ impl GolemApp {
                                         .border_1()
                                         .border_color(theme.border)
                                         .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
+                                        .flex_col()
+                                        .gap_1p5()
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
+                                                .justify_between()
                                                 .gap_2()
-                                                .child(div().text_sm().font_medium().child(c.gloss.clone()))
-                                                .child(Tag::info().small().child(c.category.clone()))
-                                                .children(c.names.iter().take(6).map(|n| {
-                                                    Tag::success().small().child(n.clone())
-                                                })),
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(div().text_sm().font_medium().child(c.gloss.clone()))
+                                                        .child(Tag::info().small().child(c.category.clone()))
+                                                        .children(c.names.iter().take(6).map(|n| {
+                                                            Tag::success().small().child(n.clone())
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(theme.muted_foreground)
+                                                                .child(format!("{}x grounded", c.grounded)),
+                                                        )
+                                                        .child(
+                                                            Button::new(("concept-ask", ci))
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .label("Ask")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.ask_concept_in_chat(&ask_term, window, cx);
+                                                                })),
+                                                        ),
+                                                ),
                                         )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(format!("{}x grounded", c.grounded)),
-                                        )
+                                        .when(!c.features.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap_1()
+                                                    .children(c.features.iter().take(8).map(|f| {
+                                                        Tag::secondary().small().child(f.clone())
+                                                    })),
+                                            )
+                                        })
                                 })),
                         )
                         .into_any_element()
@@ -2773,7 +3107,7 @@ impl GolemApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(230.0))
+                                        .w(px(270.0))
                                         .rounded_xl()
                                         .bg(theme.secondary.opacity(0.4))
                                         .border_1()
@@ -2823,6 +3157,13 @@ impl GolemApp {
                                                 )),
                                         )
                                         .when_some(selected_node, |el, n| {
+                                            let neighbors = self
+                                                .graph
+                                                .neighbors_by_id
+                                                .get(&n.id)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let ask_lbl = n.full_label.clone();
                                             el.child(
                                                 div()
                                                     .pt_2()
@@ -2831,10 +3172,54 @@ impl GolemApp {
                                                     .text_xs()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap_0p5()
-                                                    .child(div().font_semibold().child(n.label))
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_1()
+                                                            .child(div().font_semibold().truncate().child(n.full_label.clone()))
+                                                            .child(
+                                                                Button::new("graph-ask-node")
+                                                                    .outline()
+                                                                    .xsmall()
+                                                                    .label("Ask")
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.ask_concept_in_chat(&ask_lbl, window, cx);
+                                                                    })),
+                                                            ),
+                                                    )
                                                     .child(format!("Kind: {} / {}", n.kind, n.category))
-                                                    .child(format!("Links: {} · w={:.2}", n.degree, n.weight)),
+                                                    .child(format!("Links: {} · w={:.2}", n.degree, n.weight))
+                                                    .when(!neighbors.is_empty(), |nel| {
+                                                        nel.child(
+                                                            div()
+                                                                .id("graph-node-neighbors")
+                                                                .max_h(px(160.0))
+                                                                .overflow_y_scroll()
+                                                                .pt_1()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_0p5()
+                                                                .children(neighbors.into_iter().take(16).map(|edge| {
+                                                                    let arrow = if edge.outgoing { "->" } else { "<-" };
+                                                                    let rel = if edge.rel.is_empty() {
+                                                                        "link".to_string()
+                                                                    } else {
+                                                                        edge.rel
+                                                                    };
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(theme.muted_foreground)
+                                                                        .truncate()
+                                                                        .child(format!(
+                                                                            "{arrow} [{rel}] {} ({:.2})",
+                                                                            edge.target, edge.weight
+                                                                        ))
+                                                                })),
+                                                        )
+                                                    }),
                                             )
                                         }),
                                 ),
@@ -3482,55 +3867,163 @@ impl GolemApp {
                                 .into_any_element()
                         }
 
-                        SettingsTab::Advanced => self
-                            .render_card(
-                                "Self-Build Constant Retuning",
-                                "Builds and tests an isolated candidate binary with one engine tuning constant modified. The live brain is never overwritten automatically.",
-                                cx,
+                        SettingsTab::Advanced => div()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                self.render_card(
+                                    "AST Code Graph & Verified Patching",
+                                    "Index Go packages into durable code nodes, inspect function signatures, callees, callers, and control flow, or stage an AST or example-synthesized patch in an isolated copy.",
+                                    cx,
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(div().text_xs().font_medium().child("Package Path or Function Query"))
+                                        .child(Input::new(&self.code_target_input))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("code-index")
+                                                        .primary()
+                                                        .small()
+                                                        .label("Index Path")
+                                                        .on_click(cx.listener(|this, _, _, cx| this.run_code_cmd("index", cx))),
+                                                )
+                                                .child(
+                                                    Button::new("code-list")
+                                                        .outline()
+                                                        .small()
+                                                        .label("List Functions")
+                                                        .on_click(cx.listener(|this, _, _, cx| this.run_code_cmd("list", cx))),
+                                                )
+                                                .child(
+                                                    Button::new("code-inspect")
+                                                        .outline()
+                                                        .small()
+                                                        .label("Inspect")
+                                                        .on_click(cx.listener(|this, _, _, cx| this.run_code_cmd("inspect", cx))),
+                                                )
+                                                .child(
+                                                    Button::new("code-callers")
+                                                        .outline()
+                                                        .small()
+                                                        .label("Callers")
+                                                        .on_click(cx.listener(|this, _, _, cx| this.run_code_cmd("callers", cx))),
+                                                ),
+                                        )
+                                        .child(div().h(px(1.0)).w_full().bg(theme.border).my_1())
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(div().text_xs().font_medium().child("Patch Mode:"))
+                                                .children([("synth", "Synthesize"), ("guard", "Guard"), ("return", "Return")].iter().enumerate().map(
+                                                    |(i, (val, lbl))| {
+                                                        let active = self.code_patch_kind == *val;
+                                                        let v = (*val).to_string();
+                                                        let b = Button::new(("pkind", i))
+                                                            .xsmall()
+                                                            .label(*lbl)
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.code_patch_kind = v.clone();
+                                                                cx.notify();
+                                                            }));
+                                                        if active { b.primary() } else { b.outline() }
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .child(div().flex_1().child(Input::new(&self.code_patch_file)))
+                                                .child(div().w(px(200.0)).child(Input::new(&self.code_patch_func))),
+                                        )
+                                        .child(Input::new(&self.code_patch_args))
+                                        .child(
+                                            div().flex().justify_end().child(
+                                                Button::new("code-patch-run")
+                                                    .danger()
+                                                    .small()
+                                                    .label("Build & Test Patch")
+                                                    .on_click(cx.listener(|this, _, _, cx| this.submit_code_patch(cx))),
+                                            ),
+                                        )
+                                        .when(!self.code_reply.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .p_3()
+                                                    .rounded_lg()
+                                                    .bg(theme.background)
+                                                    .border_1()
+                                                    .border_color(theme.border)
+                                                    .max_h(px(220.0))
+                                                    .id("code-reply-scroll")
+                                                    .overflow_y_scroll()
+                                                    .text_xs()
+                                                    .child(self.code_reply.clone()),
+                                            )
+                                        }),
+                                ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(div().text_xs().font_medium().child("Source File"))
-                                    .child(Input::new(&self.retune_file))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(div().text_xs().font_medium().child("Constant"))
-                                                    .child(Input::new(&self.retune_const)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(140.0))
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(div().text_xs().font_medium().child("New Value"))
-                                                    .child(Input::new(&self.retune_val)),
+                                self.render_card(
+                                    "Self-Build Constant Retuning",
+                                    "Builds and tests an isolated candidate binary with one engine tuning constant modified. The live brain is never overwritten automatically.",
+                                    cx,
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(div().text_xs().font_medium().child("Source File"))
+                                        .child(Input::new(&self.retune_file))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .child(div().text_xs().font_medium().child("Constant"))
+                                                        .child(Input::new(&self.retune_const)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(px(140.0))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .child(div().text_xs().font_medium().child("New Value"))
+                                                        .child(Input::new(&self.retune_val)),
+                                                ),
+                                        )
+                                        .child(
+                                            div().flex().justify_end().pt_2().child(
+                                                Button::new("retune-run")
+                                                    .danger()
+                                                    .small()
+                                                    .label("Build & Test Candidate")
+                                                    .on_click(cx.listener(|this, _, _, cx| this.submit_retune(cx))),
                                             ),
-                                    )
-                                    .child(
-                                        div().flex().justify_end().pt_2().child(
-                                            Button::new("retune-run")
-                                                .danger()
-                                                .small()
-                                                .label("Build & Test Candidate")
-                                                .on_click(cx.listener(|this, _, _, cx| this.submit_retune(cx))),
                                         ),
-                                    ),
+                                )
+                                .when(!self.controls_reply.is_empty(), |el| {
+                                    el.child(div().text_xs().child(self.controls_reply.clone()))
+                                }),
                             )
-                            .when(!self.controls_reply.is_empty(), |el| {
-                                el.child(div().text_xs().child(self.controls_reply.clone()))
-                            })
                             .into_any_element(),
                     }),
             )
