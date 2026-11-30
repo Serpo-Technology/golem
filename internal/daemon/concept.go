@@ -853,12 +853,12 @@ func (d *Daemon) growAbstractions() (born int) {
 				healthy = true
 			}
 		}
-		// A word that names a relation is a verb, every inflection of it too: its
-		// lived company is the relation's arguments, not a constellation, so
-		// abstracting it into a noun would only mint a shadow that shrouds the
-		// relation in the naming vote. Skip it, and any earlier shadow stops
-		// refreshing and decays.
-		if d.namesRelation(w.Content, w.Lang) {
+		// A word that directly names a relation is a verb; an inflected surface
+		// whose lemma names a relation is also skipped unless the surface itself
+		// was ostensively pointed at concrete percepts (for example a lexicalized
+		// deverbal noun like "building" pointed at houses and towers, distinct
+		// from the verb "build").
+		if d.resolveRelation(w.Content) != nil || (len(ostended) == 0 && d.namesRelation(w.Content, w.Lang)) {
 			continue
 		}
 		coreIDs := make([]uint64, 0, len(core))
@@ -1645,8 +1645,26 @@ func (d *Daemon) growConcepts() (born, named int) {
 			conceptIDs = append(conceptIDs, p.Concept)
 		}
 	}
+	// What a word was pointed at, for the same reason the membership pass reads it: the
+	// company reaches whatever shared the window, so a word said in a busy stretch keeps
+	// company with the whole room, while a naming points at one thing. A word that was
+	// shown things is named against those things alone, and its shares are read over that
+	// company rather than the room, so what it does name stands at its true strength. A
+	// word shown nothing is recounted as before.
+	pointedAt := map[uint64]map[uint64]float64{}
+	if d.cfg.OstensiveNamingEnabled {
+		if ostPairs, err := d.store.OstensionPairs(); err == nil {
+			for _, p := range ostPairs {
+				if pointedAt[p.Word] == nil {
+					pointedAt[p.Word] = map[uint64]float64{}
+				}
+				pointedAt[p.Word][p.Concept] += p.Mass
+			}
+		}
+	}
 	// A verb names its relation, not the arguments it keeps company with. A word
-	// that names a relation, then, does not also name a noun: its bond to an
+	// that directly names a relation (or whose lemma names one without direct
+	// ostensive pointing of its own) does not also name a noun: its bond to an
 	// argument concept is cleared so the naming vote stays on the relation rather
 	// than drifting to the nouns the verb took. relConcept marks which targets
 	// are the relation itself, the one bond such a word keeps.
@@ -1657,7 +1675,7 @@ func (d *Daemon) growConcepts() (born, named int) {
 		for _, wf := range wfrags {
 			wordText[wf.ID] = strings.ToLower(wf.Content)
 			wordLang[wf.ID] = wf.Lang
-			if d.namesRelation(wf.Content, wf.Lang) {
+			if d.resolveRelation(wf.Content) != nil || (len(pointedAt[wf.ID]) == 0 && d.namesRelation(wf.Content, wf.Lang)) {
 				verbWord[wf.ID] = true
 			}
 		}
@@ -1675,23 +1693,6 @@ func (d *Daemon) growConcepts() (born, named int) {
 			}
 			if fields := strings.Fields(cf.Content); len(fields) > 0 {
 				conceptHead[cf.ID] = strings.ToLower(fields[len(fields)-1])
-			}
-		}
-	}
-	// What a word was pointed at, for the same reason the membership pass reads it: the
-	// company reaches whatever shared the window, so a word said in a busy stretch keeps
-	// company with the whole room, while a naming points at one thing. A word that was
-	// shown things is named against those things alone, and its shares are read over that
-	// company rather than the room, so what it does name stands at its true strength. A
-	// word shown nothing is recounted as before.
-	pointedAt := map[uint64]map[uint64]float64{}
-	if d.cfg.OstensiveNamingEnabled {
-		if ostPairs, err := d.store.OstensionPairs(); err == nil {
-			for _, p := range ostPairs {
-				if pointedAt[p.Word] == nil {
-					pointedAt[p.Word] = map[uint64]float64{}
-				}
-				pointedAt[p.Word][p.Concept] += p.Mass
 			}
 		}
 	}
@@ -2136,6 +2137,12 @@ func (d *Daemon) lemmatizeForms(lang string, forms []string) []string {
 // for and must land on a relation, while a reduction the case morphology produced keeps
 // the looser test, since a case stem is meant to reach a noun.
 func (d *Daemon) baseForMint(lang, tok string) string {
+	// If the exact surface already names a non-relation concept (for example
+	// a lexicalized deverbal noun like "building" naming abs:en:building),
+	// keep it intact rather than folding it onto a verb stem ("build").
+	if d.cfg.VerbStemNamesRelationEnabled && d.resolveRelation(tok) == nil && d.formNamesConcept(tok) {
+		return tok
+	}
 	verb := ""
 	if d.cfg.VerbStemNamesRelationEnabled {
 		verb = d.gram.Lemma(lang, tok)

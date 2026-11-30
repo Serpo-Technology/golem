@@ -553,6 +553,93 @@ func TestVerbStemMustNameRelationToClaimANoun(t *testing.T) {
 	}
 }
 
+// An ostensively grounded deverbal noun such as "building" (pointed at houses,
+// castles, and barns) must survive once the verb "build" is taught later:
+// baseForMint keeps the noun form intact instead of folding it onto the verb,
+// and growAbstractions continues refreshing abs:en:building over its ostended
+// members rather than skipping it as a verb inflection.
+func TestOstendedDeverbalNounSurvivesRelationVerb(t *testing.T) {
+	d, s := testDaemon(t)
+	d.cfg.OstensiveCoreEnabled = true
+	d.cfg.OstensiveNamingEnabled = true
+	d.cfg.VerbStemNamesRelationEnabled = true
+	now := time.Now()
+
+	// Ground three concrete structures and ostend "building" over each.
+	wBuildNoun, _, err := s.WordNode("building", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wBuildNoun.Count = 6
+	if _, err := s.Encode(wBuildNoun); err != nil {
+		t.Fatal(err)
+	}
+	memberIDs := make([]uint64, 0, 3)
+	for _, cap := range []string{"a cozy red house", "a tall gray castle", "a big red barn"} {
+		ep, err := s.Encode(&memory.Fragment{Kind: memory.KindEpisodic, Channel: "vision",
+			Content: cap, Template: cap, Limbic: d.chem.Snapshot(), Time: now, Weight: 1.0, Count: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.Encode(&memory.Fragment{Kind: memory.KindConcept, Channel: "concept",
+			Content: cap, Template: cap, Category: "noun", Limbic: d.chem.Snapshot(), Time: now, Weight: 1.0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(c, ep, memory.RelGrounds, 0.9); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(wBuildNoun.ID, ep, memory.RelOstends, 1.0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(wBuildNoun.ID, ep, memory.RelTemporal, 0.9); err != nil {
+			t.Fatal(err)
+		}
+		memberIDs = append(memberIDs, c)
+	}
+	// Now teach the verb relation "build".
+	rel, err := s.Encode(&memory.Fragment{Kind: memory.KindConcept, Channel: "concept",
+		Content: "build", Template: "rel:en:build", Category: "relation",
+		Limbic: d.chem.Snapshot(), Time: now, Weight: 1.0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wBuildVerb, _, err := s.WordNode("build", "en", d.chem.Snapshot(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLinkRel(wBuildVerb.ID, rel, memory.RelNames, opNameWeight); err != nil {
+		t.Fatal(err)
+	}
+
+	d.growAbstractions()
+
+	abs, err := s.ConceptByTemplate("abs:en:building")
+	if err != nil || abs == nil {
+		t.Fatalf("expected abs:en:building to survive rel:en:build, got %v (err=%v)", abs, err)
+	}
+	grounds, err := s.LinksFromRel([]uint64{abs.ID}, memory.RelGrounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMembers := map[uint64]bool{}
+	for _, g := range grounds {
+		gotMembers[g.To] = true
+	}
+	for _, id := range memberIDs {
+		if !gotMembers[id] {
+			t.Fatalf("expected abs:en:building to ground member #%d, got %v", id, gotMembers)
+		}
+	}
+	if got := d.baseForMint("en", "building"); got != "building" {
+		t.Fatalf("expected baseForMint to preserve named deverbal noun building, got %q", got)
+	}
+	// True verb inflections with no noun binding still reduce to the verb lemma.
+	if got := d.baseForMint("en", "built"); got != "build" {
+		t.Fatalf("expected built to still reduce to build, got %q", got)
+	}
+}
+
 // A percept-less concept gathers neither stray names nor duplicate nodes from the
 // company it keeps, even in a brain busy with featured concepts. Abstract words used
 // alike -- a model and an llm that both predict and learn -- co-occur heavily, and
