@@ -440,3 +440,58 @@ func TestFourthAndFifthLanguagesEndToEndFromMemory(t *testing.T) {
 		t.Fatalf("Cross-tongue locative did not survive 30 sleeps: %q", afterWhere)
 	}
 }
+
+func TestBundledSpanishPackLoadsAndAnswers(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "teaching", "langpacks", "es.tsv"))
+	if err != nil {
+		t.Fatalf("read bundled Spanish pack: %v", err)
+	}
+	d, s := testDaemon(t)
+	d.cfg.SettleTongueFirstEnabled = true
+	d.reqPrincipal = principal{local: true, architectSigned: true}
+
+	resp, _, _ := d.handle(wire.Request{Cmd: "lang", Arg: "load", Content: string(raw)}, nil)
+	if !resp.OK {
+		t.Fatalf("load es.tsv failed: %s", resp.Error)
+	}
+
+	dog := groundNoun(t, d, "dog")
+	table := groundNoun(t, d, "table")
+	animal := &memory.Fragment{Kind: memory.KindConcept, Channel: "concept", Content: "animal",
+		Template: "abs:en:animal", Category: "noun", Time: time.Now()}
+	if _, err := s.Encode(animal); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLinkRel(animal.ID, dog.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	nameIn := func(lang, word string, cid uint64) {
+		t.Helper()
+		w, _, err := d.mintWordNode(word, lang, d.chem.Snapshot(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(w.ID, cid, memory.RelNames, deliberateName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nameIn("en", "animal", animal.ID)
+	nameIn("es", "perro", dog.ID)
+	nameIn("es", "mesa", table.ID)
+	nameIn("es", "animal", animal.ID)
+
+	if got := say(t, d, "¿es un perro un animal?").Say; !strings.HasPrefix(strings.ToLower(got), "sí,") || !strings.Contains(strings.ToLower(got), "perro") {
+		t.Fatalf("bundled es.tsv is-a failed: %q", got)
+	}
+	if got := say(t, d, "¿qué es un perro?").Say; !strings.Contains(strings.ToLower(got), "un animal") {
+		t.Fatalf("bundled es.tsv definition failed: %q", got)
+	}
+	say(t, d, "el perro está sobre la mesa")
+	if got := say(t, d, "¿dónde está el perro?").Say; !strings.Contains(strings.ToLower(got), "sobre") || !strings.Contains(strings.ToLower(got), "mesa") {
+		t.Fatalf("bundled es.tsv spatial failed: %q", got)
+	}
+	d.sleepCycle()
+	if got := say(t, d, "¿es un perro un animal?").Say; !strings.HasPrefix(strings.ToLower(got), "sí,") {
+		t.Fatalf("bundled es.tsv failed after sleep: %q", got)
+	}
+}

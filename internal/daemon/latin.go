@@ -243,13 +243,30 @@ func (d *Daemon) planLatinWhere(raw string) (string, bool) {
 	}
 	d.noteFocus(figure)
 	figName := d.conceptName(figure.ID, figure.Content, "la")
-	var clauses []string
+	type locEntry struct {
+		prep   string
+		ground string
+	}
+	var native, fallback []locEntry
 	for _, f := range d.gatherFacts(figure, "agent", "") {
 		if !d.factIsLocative(f.rel) {
 			continue
 		}
-		ground := d.conceptName(f.coID, f.coGloss, "la")
-		if cl, ok := d.locativeClause("la", figName, f.rel, ground, false, false, d.chem.Snapshot()); ok {
+		ground, isNative := d.spatialEntityName(f.coID, f.coGloss, "la")
+		entry := locEntry{prep: f.rel, ground: ground}
+		if isNative {
+			native = append(native, entry)
+		} else {
+			fallback = append(fallback, entry)
+		}
+	}
+	picked := native
+	if len(picked) == 0 {
+		picked = fallback
+	}
+	var clauses []string
+	for _, e := range picked {
+		if cl, ok := d.locativeClause("la", figName, e.prep, e.ground, false, false, d.chem.Snapshot()); ok {
 			clauses = append(clauses, cl)
 		}
 	}

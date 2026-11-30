@@ -751,6 +751,9 @@ func regularVerbTR(p *Params, stem string, past, negate bool) string {
 	if past {
 		return stem + applySuffixTR(stem, p.suffix("verbpast", "DI"))
 	}
+	if form, ok := p.InflectMemory("tr", "aorist", stem); ok {
+		return form
+	}
 	if endsVowelTR(stem) {
 		return stem + "r"
 	}

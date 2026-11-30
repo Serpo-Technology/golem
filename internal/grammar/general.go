@@ -304,7 +304,14 @@ func (p *Params) SetDecl(entries []Param) *Params {
 				rules:     map[string]synRule{},
 				lex:       map[string]lexEntry{},
 				inflorder: map[string][]string{},
-				inflect:   func(feature, lemma string) (string, bool) { return p.inflectRule(lang, feature, lemma) },
+				inflect: func(feature, lemma string) (string, bool) {
+					if feature == "aorist" || feature == "aoristC" {
+						if form, ok := p.inflectMemoryDirect(lang, "aorist", lemma); ok {
+							return form, true
+						}
+					}
+					return p.inflectRule(lang, feature, lemma)
+				},
 				mint:      func(lemma, cat string) (lexEntry, bool) { return p.mintLex(lang, lemma, cat) },
 			}
 			decl[lang] = g

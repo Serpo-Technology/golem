@@ -295,6 +295,14 @@ func (d *Daemon) realizeOstensiveAck(lang, modality, label string) string {
 // stance ("Yes", "Probably", or "No") through memory constructions (`polar_clause`
 // / `polar_bare`).
 func (d *Daemon) realizePolarPrefix(lang, clause string, firm, hedged, deny bool) string {
+	return d.realizePolarPrefixWithCase(lang, clause, firm, hedged, deny, false)
+}
+
+func (d *Daemon) realizePolarPrefixKeepCase(lang, clause string, firm, hedged, deny bool) string {
+	return d.realizePolarPrefixWithCase(lang, clause, firm, hedged, deny, true)
+}
+
+func (d *Daemon) realizePolarPrefixWithCase(lang, clause string, firm, hedged, deny, preserveCase bool) string {
 	lang = normalizeTongue(lang)
 	leadKey := "yes"
 	if hedged {
@@ -313,10 +321,60 @@ func (d *Daemon) realizePolarPrefix(lang, clause string, firm, hedged, deny bool
 		}
 		return upperFirst(lead) + "."
 	}
-	if line, ok := d.construct(lang, "polar_clause", map[string]string{"lead": lead, "clause": lowerFirst(clause)}); ok {
+	body := clause
+	if !preserveCase {
+		body = lowerFirst(clause)
+	}
+	if line, ok := d.construct(lang, "polar_clause", map[string]string{"lead": lead, "clause": body}); ok {
 		return line
 	}
-	return upperFirst(lead) + ", " + lowerFirst(clause)
+	return upperFirst(lead) + ", " + body
+}
+
+// isProperEntity reports whether c is a named individual (not itself a category)
+// belonging to one of the language's memory-resident proper-entity categories
+// (such as city, river, mountain, sea, country, person). Proper entities omit
+// indefinite articles and keep initial capitalization in copular answers.
+func (d *Daemon) isProperEntity(c *memory.Fragment, lang string) bool {
+	if c == nil || d.isCategory(c) {
+		return false
+	}
+	lang = normalizeTongue(lang)
+	raw := d.gram.Word(lang, "proper_cats")
+	if raw == "" && lang != "en" {
+		raw = d.gram.Word("en", "proper_cats")
+	}
+	if raw == "" {
+		return false
+	}
+	for _, catName := range strings.Split(raw, ",") {
+		catName = strings.TrimSpace(catName)
+		if catName == "" {
+			continue
+		}
+		catC, err := d.store.ConceptByTemplate("abs:en:" + catName)
+		if err != nil || catC == nil {
+			catC = d.resolveConceptLang(catName, lang)
+		}
+		if catC == nil || catC.ID == c.ID {
+			continue
+		}
+		if d.standingIsA(c.ID, catC.ID) || d.toldIsA(c.ID, catC.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// subjectNPForIsA formats a subject concept for a copular statement: proper
+// entities appear capitalized without an indefinite article ("Everest"), while
+// common nouns take the language's indefinite marker ("a dog", "an apple").
+func (d *Daemon) subjectNPForIsA(c *memory.Fragment, lang string) (string, bool) {
+	raw := d.conceptName(c.ID, c.Content, lang)
+	if d.isProperEntity(c, lang) {
+		return upperFirst(raw), true
+	}
+	return d.gram.IndefiniteIn(lang, raw), false
 }
 
 // realizeBothKind realizes a shared category between two concepts via memory

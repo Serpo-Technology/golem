@@ -643,10 +643,25 @@ func (d *Daemon) planLocativeWh(frame grammar.Frame, chem limbic.State) (string,
 		}
 		d.noteFocus(ground)
 		groundName := d.conceptName(ground.ID, ground.Content, frame.Lang)
-		var clauses []string
+		type spatialChoice struct {
+			name string
+		}
+		var native, fallback []spatialChoice
 		for _, f := range facts {
-			figure := d.conceptName(f.coID, f.coGloss, frame.Lang)
-			if cl, ok := d.locativeClause(frame.Lang, figure, frame.LocPrep, groundName, false, false, chem); ok {
+			figure, isNative := d.spatialEntityName(f.coID, f.coGloss, frame.Lang)
+			if isNative {
+				native = append(native, spatialChoice{name: figure})
+			} else {
+				fallback = append(fallback, spatialChoice{name: figure})
+			}
+		}
+		picked := native
+		if len(picked) == 0 {
+			picked = fallback
+		}
+		var clauses []string
+		for _, ch := range picked {
+			if cl, ok := d.locativeClause(frame.Lang, ch.name, frame.LocPrep, groundName, false, false, chem); ok {
 				clauses = append(clauses, cl)
 			}
 		}
@@ -695,16 +710,32 @@ func (d *Daemon) planWhere(frame grammar.Frame, raw string, chem limbic.State) (
 	}
 	d.noteFocus(fc)
 	figName := d.conceptName(fc.ID, fc.Content, frame.Lang)
-	var clauses []string
+	type locEntry struct {
+		prep   string
+		ground string
+	}
+	var native, fallback []locEntry
 	for _, f := range d.gatherFacts(fc, "agent", "") {
 		if !d.factIsLocative(f.rel) {
 			continue
 		}
-		ground := d.conceptName(f.coID, f.coGloss, frame.Lang)
+		ground, isNative := d.spatialEntityName(f.coID, f.coGloss, frame.Lang)
 		// The relation's content is the canonical preposition (on/in/under/at): English
 		// speaks it, Turkish maps it to a postposition or the locative case.
-		prep := f.rel
-		if clause, ok := d.locativeClause(frame.Lang, figName, prep, ground, len(clauses) > 0, false, chem); ok {
+		entry := locEntry{prep: f.rel, ground: ground}
+		if isNative {
+			native = append(native, entry)
+		} else {
+			fallback = append(fallback, entry)
+		}
+	}
+	picked := native
+	if len(picked) == 0 {
+		picked = fallback
+	}
+	var clauses []string
+	for _, e := range picked {
+		if clause, ok := d.locativeClause(frame.Lang, figName, e.prep, e.ground, len(clauses) > 0, false, chem); ok {
 			clauses = append(clauses, clause)
 		}
 	}
@@ -712,4 +743,34 @@ func (d *Daemon) planWhere(frame grammar.Frame, raw string, chem limbic.State) (
 		return "", false
 	}
 	return strings.Join(clauses, " "), true
+}
+
+// spatialEntityName resolves a spatial figure or ground concept into a clean
+// spoken name in lang, reporting whether the concept carries a native name in
+// lang. When no word of lang names the concept, it prefers a short English
+// name or caption head over leaking a multi-word raw percept caption.
+func (d *Daemon) spatialEntityName(id uint64, gloss, lang string) (string, bool) {
+	lang = normalizeTongue(lang)
+	if name := d.participantName(id, lang); name != "" {
+		return name, true
+	}
+	if d.conceptNamedIn(id, lang) {
+		return d.conceptName(id, gloss, lang), true
+	}
+	cand := d.borrowedName(id, gloss, lang)
+	if cand != "" && cand != gloss && !strings.Contains(cand, " ") {
+		return cand, false
+	}
+	if enWord := d.namingWord(id, "en"); enWord != "" {
+		return enWord, false
+	}
+	if strings.Contains(gloss, " ") {
+		if head := nounHead(gloss); head != "" {
+			return head, false
+		}
+	}
+	if cand != "" {
+		return cand, false
+	}
+	return gloss, false
 }

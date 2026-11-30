@@ -732,6 +732,25 @@ infl:en:indef:20	rule|20|prefix||an |cond_prefix=hour,honest,honor,honour,heir	e
 infl:en:indef:30	rule|30|prefix||an |cond_prefix=V	en
 infl:en:indef:90	rule|90|prefix||a 	en
 infl:tr:past:10	rule|10|harm_high||d~|assim=1	tr
+infl:tr:aorist:10	rule|10|suffix||r|cond=V	tr
+infl:tr:aorist:20	rule|20|harm_low||~r|cond=1VC	tr
+infl:tr:aorist:90	rule|90|harm_high||~r|cond=2VC	tr
+irreg:tr:aorist:al	alır	tr
+irreg:tr:aorist:bil	bilir	tr
+irreg:tr:aorist:bul	bulur	tr
+irreg:tr:aorist:dur	durur	tr
+irreg:tr:aorist:gel	gelir	tr
+irreg:tr:aorist:gör	görür	tr
+irreg:tr:aorist:kal	kalır	tr
+irreg:tr:aorist:ol	olur	tr
+irreg:tr:aorist:öl	ölür	tr
+irreg:tr:aorist:san	sanır	tr
+irreg:tr:aorist:var	varır	tr
+irreg:tr:aorist:ver	verir	tr
+irreg:tr:aorist:vur	vurur	tr
+irreg:tr:aorist:et	eder	tr
+irreg:tr:aorist:git	gider	tr
+irreg:tr:aorist:tat	tadar	tr
 infl:tr:acc:10	rule|10|harm_high||y~|cond=V	tr
 infl:tr:acc:90	rule|90|harm_high||~|soften=1	tr
 infl:tr:abl:10	rule|10|harm_low||d~n|assim=1|apos=1	tr
@@ -860,6 +879,7 @@ surface:en:suppose_leads	suppose that,suppose,imagine that,imagine,what if	en
 surface:en:suppose_ack	Supposing {clause}.	en
 surface:en:continue_phrases	go on,tell me more,what else,anything else,what else about it,and what else	en
 surface:en:release_phrases	never mind,nevermind,never mind that	en
+surface:en:proper_cats	city,river,mountain,sea,ocean,country,continent,desert,lake,planet,person	en
 surface:tr:know_yes	Evet, {obj} biliyorum.	tr
 surface:tr:know_no	Hayır, {obj} bilmiyorum.	tr
 surface:tr:know_prop_yes	Evet, {clause} biliyorum.	tr

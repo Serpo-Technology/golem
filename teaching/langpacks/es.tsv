@@ -1,0 +1,150 @@
+# Spanish (es) memory-resident language pack for GOLEM.
+# Load with: golem lang load teaching/langpacks/es.tsv
+# Requires zero Go language branches; every rule lives as KindGrammar / KindConstruction in memory.
+
+order:es	svo	es
+profile:es:adposition	pre	es
+profile:es:article	pre	es
+profile:es:prodrop	true	es
+profile:es:polar_q	intonation	es
+profile:es:negation	pre_verb	es
+profile:es:copula_present	required	es
+phon:es:diacritic_fold	a:á,e:é,i:í,o:ó,u:ú,n:ñ	es
+
+# Closed-class function words
+fw:es:el	el	es	det
+fw:es:la	la	es	det
+fw:es:los	los	es	det
+fw:es:las	las	es	det
+fw:es:un	un	es	det
+fw:es:una	una	es	det
+fw:es:es	es	es	cop
+fw:es:son	son	es	cop
+fw:es:soy	soy	es	cop
+fw:es:eres	eres	es	cop
+fw:es:somos	somos	es	cop
+fw:es:está	está	es	cop
+fw:es:están	están	es	cop
+fw:es:no	no	es	neg
+fw:es:qué	qué	es	wh:what
+fw:es:quién	quién	es	wh:who
+fw:es:dónde	dónde	es	wh:where
+fw:es:cuál	cuál	es	wh:which
+fw:es:cómo	cómo	es	wh:how
+fw:es:que	que	es	than
+fw:es:yo	yo	es	deixis
+fw:es:tú	tú	es	deixis
+fw:es:nosotros	nosotros	es	deixis
+fw:es:si	si	es	fn:cond
+fw:es:luego	luego	es	fn:seq
+fw:es:porque	porque	es	fn:cause
+fw:es:sobre	sobre	es	fn:locative
+fw:es:en	en	es	fn:locative
+fw:es:bajo	bajo	es	fn:locative
+fw:es:conoces	conoces	es	speech:know
+
+# Prepositions, possession verbs, and person-agreeing copulas
+prep:es:on	sobre	es
+prep:es:in	en	es
+prep:es:under	bajo	es
+prep:es:at	en	es
+poss:es:tener	tener	es
+poss:es:tiene	tiene	es
+cop:es:1sg	soy	es
+cop:es:1sg.neg	no soy	es
+cop:es:2sg	eres	es
+cop:es:2sg.neg	no eres	es
+cop:es:1pl	somos	es
+cop:es:1pl.neg	no somos	es
+cop:es:3sg	es	es
+cop:es:3sg.neg	no es	es
+
+# Bidirectional morphology rules
+infl:es:indef:90	rule|90|prefix||un 	es
+infl:es:plural:10	rule|10|suffix||es|cond=C	es
+infl:es:plural:90	rule|90|suffix||s	es
+infl:es:past:10	rule|10|suffix|ar|ó|cond=ar	es
+infl:es:past:20	rule|20|suffix|er|ió|cond=er	es
+infl:es:past:30	rule|30|suffix|ir|ió|cond=ir	es
+infl:es:pres3:10	rule|10|suffix|ar|a|cond=ar	es
+infl:es:pres3:20	rule|20|suffix|er|e|cond=er	es
+infl:es:pres3:30	rule|30|suffix|ir|e|cond=ir	es
+infl:es:comp:90	rule|90|particle||más	es
+
+# Clause patterns and argument-structure constructions
+pat:es:locative:prep	{figure} {cop} {prep:loc} {ground}	es
+pat:es:locative:say	{figure:def} {cop} {prep:loc} {ground:def}	es
+acxn:es:transitive	agent/np/animate rel/v patient/np	es	rel
+acxn:es:intransitive	agent/np/animate rel/v	es	rel
+
+# Conversational and perceptual answer constructions
+cxn:es:definition:plain	{subject} es {kind}.	es	
+cxn:es:seen_count:plain	Lo he visto {n} veces.	es	
+cxn:es:described:full	{defn} {count}	es	
+cxn:es:polar_clause:plain	{lead}, {clause}	es	
+cxn:es:polar_bare:plain	{lead}.	es	
+cxn:es:see_report:plain	Veo {caption}.	es	
+cxn:es:hear_report:plain	Oigo {caption}.	es	
+cxn:es:looks_like:plain	Parece {name}.	es	
+cxn:es:sounds_like:plain	Suena como {name}.	es	
+cxn:es:percept_attr:plain	Es {value}.	es	
+cxn:es:percept_polar_yes:plain	Sí, es {value}.	es	
+cxn:es:percept_polar_no:plain	No, es {value}.	es	
+cxn:es:percept_polar_looks:plain	Probablemente, parece {name}.	es	
+cxn:es:percept_unsure:plain	No estoy seguro de si es {target}.	es	
+cxn:es:ostensive_ack_vision:plain	Entiendo, esto es {target}.	es	
+cxn:es:ostensive_ack_hearing:plain	Entiendo, ese sonido es {target}.	es	
+cxn:es:compare_both_kind:plain	Tanto {a} como {b} son {kind}.	es	
+cxn:es:compare_both_colour:plain	Ambos son {colour}.	es	
+cxn:es:compare_differ_kind:plain	{a} es {a_kind}, mientras que {b} es {b_kind}.	es	
+cxn:es:compare_alike_unknown:plain	Todavía no sé en qué se parecen {a} y {b}.	es	
+cxn:es:compare_differ_unknown:plain	Todavía no sé en qué se diferencian {a} y {b}.	es	
+cxn:es:nothing_more:plain	No tengo nada más que añadir sobre eso.	es	
+
+# Discourse and epistemic surface words
+surface:es:article	el	es
+surface:es:cop	está	es
+surface:es:coord	y	es
+surface:es:yes	sí	es
+surface:es:no	no	es
+surface:es:probably	probablemente	es
+surface:es:maybe	quizás	es
+surface:es:not	no	es
+surface:es:more	más	es
+surface:es:less	menos	es
+surface:es:than	que	es
+surface:es:thing	cosa	es
+surface:es:action	acción	es
+surface:es:firstperson	yo	es
+surface:es:addressee	tú	es
+surface:es:firstpersonpl	nosotros	es
+surface:es:dontknow	no sé eso todavía	es
+surface:es:isee	entiendo	es
+surface:es:greet	hola	es
+surface:es:farewell	adiós	es
+surface:es:invite	dime, si lo sabes	es
+surface:es:if	si	es
+surface:es:then	luego	es
+surface:es:because	porque	es
+surface:es:contrast	pero	es
+surface:es:addition	también	es
+surface:es:therefore	por lo tanto	es
+surface:es:otherwise	de lo contrario	es
+surface:es:part_of	parte de	es
+surface:es:comp_that	que	es
+surface:es:know_yes	Sí, conozco {obj}.	es
+surface:es:know_no	No, no conozco {obj}.	es
+surface:es:know_prop_yes	Sí, sé que {clause}.	es
+surface:es:know_prop_no	No, no sé que {clause}.	es
+surface:es:suppose_leads	supongamos que	es
+surface:es:suppose_ack	Supongamos que {clause}.	es
+surface:es:continue_phrases	sigue,dime más,qué más	es
+surface:es:release_phrases	olvídalo,no importa	es
+surface:es:ack_release	De acuerdo.	es
+surface:es:nothing_more	No tengo nada más que añadir sobre eso.	es
+surface:es:state_tired	Estoy cansado; necesito dormir pronto	es
+surface:es:state_stressed	Estoy tenso y alerta	es
+surface:es:state_curious	Estoy curioso y atento	es
+surface:es:state_calm	Estoy tranquilo y descansado	es
+surface:es:state_alert	Estoy despierto y estable	es
+surface:es:state_other	No puedo saber cómo te sientes	es

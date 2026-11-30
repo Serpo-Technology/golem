@@ -1580,11 +1580,14 @@ func (d *Daemon) planIsA(frame grammar.Frame, raw string) (string, bool) {
 	if d.isParticipant(member.ID) {
 		return d.realizePolarPrefix(frame.Lang, d.sayParticipantIsA(frame.Lang, member.ID, cat, yes, hedged), grounded, hedged, !yes), true
 	}
-	memberName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(member.ID, member.Content, frame.Lang))
+	memberName, properSubj := d.subjectNPForIsA(member, frame.Lang)
 	catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
 	clause := d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent: grammar.Term{Phrase: memberName}, Action: grammar.Term{Phrase: "be"},
 		Patient: grammar.Term{Phrase: catName}, Negate: !yes}, d.chem.Snapshot())
+	if properSubj {
+		return d.realizePolarPrefixKeepCase(frame.Lang, clause, grounded, hedged, !yes), true
+	}
 	return d.realizePolarPrefix(frame.Lang, clause, grounded, hedged, !yes), true
 }
 
@@ -1876,12 +1879,15 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, raw string, momentID uint64) (
 		return upperFirst(d.gram.Word(frame.Lang, "isee")) + ". " +
 			d.sayParticipantIsA(frame.Lang, member.ID, cat, true, true), true
 	}
-	memberName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(member.ID, member.Content, frame.Lang))
+	memberName, properSubj := d.subjectNPForIsA(member, frame.Lang)
 	catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
 	clause := d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 		Agent: grammar.Term{Phrase: memberName}, Action: grammar.Term{Phrase: "be"},
 		Patient: grammar.Term{Phrase: catName}}, d.chem.Snapshot())
-	return upperFirst(d.gram.Word(frame.Lang, "isee")) + " " + lowerFirst(clause), true
+	if !properSubj {
+		clause = lowerFirst(clause)
+	}
+	return upperFirst(d.gram.Word(frame.Lang, "isee")) + " " + clause, true
 }
 
 // planAlternativeComparative answers two-alternative comparison questions in

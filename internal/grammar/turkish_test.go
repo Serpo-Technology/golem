@@ -193,3 +193,61 @@ func TestSeededMindVerbConjugation(t *testing.T) {
 		}
 	}
 }
+
+func TestTurkishAoristAllomorphy(t *testing.T) {
+	p := Builtin()
+	cases := []struct {
+		stem string
+		want string
+	}{
+		// Vowel-final stems take bare -r.
+		{"kovala", "kovalar"},
+		{"oku", "okur"},
+		{"yürü", "yürür"},
+		{"ye", "yer"},
+		// Regular monosyllabic consonant-final stems take twofold low -Ar.
+		{"uç", "uçar"},
+		{"yüz", "yüzer"},
+		{"koş", "koşar"},
+		{"yap", "yapar"},
+		{"bak", "bakar"},
+		{"aç", "açar"},
+		{"iç", "içer"},
+		{"sev", "sever"},
+		{"çık", "çıkar"},
+		// Irregular monosyllabic stems take fourfold -Ir or stop voicing.
+		{"gel", "gelir"},
+		{"gör", "görür"},
+		{"bul", "bulur"},
+		{"al", "alır"},
+		{"ver", "verir"},
+		{"bil", "bilir"},
+		{"dur", "durur"},
+		{"ol", "olur"},
+		{"git", "gider"},
+		{"et", "eder"},
+		// Polysyllabic consonant-final stems take fourfold high -Ir.
+		{"getir", "getirir"},
+		{"otur", "oturur"},
+		{"konuş", "konuşur"},
+		{"çalış", "çalışır"},
+	}
+	for _, c := range cases {
+		if got := finiteVerbTR(p, c.stem, false, false, false, trPerson3sg); got != c.want {
+			t.Errorf("finiteVerbTR(%q) = %q, want %q", c.stem, got, c.want)
+		}
+		if got, ok := p.InflectMemory("tr", "aorist", c.stem); !ok || got != c.want {
+			t.Errorf("InflectMemory(tr, aorist, %q) = (%q, %v), want (%q, true)", c.stem, got, ok, c.want)
+		}
+		found := false
+		for _, lemma := range p.AnalyzeFeature("tr", "aorist", c.want) {
+			if lemma == c.stem {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("AnalyzeFeature(tr, aorist, %q) did not recover %q", c.want, c.stem)
+		}
+	}
+}

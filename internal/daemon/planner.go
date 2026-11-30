@@ -1630,8 +1630,12 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 			// The grounded kind leads the pointer: "A zebra is an animal."
 			// before "Zebra names a striped black zebra."
 			if groundedCat != nil && !tentative {
+				subjNP := grammar.Indefinite(topic.Phrase)
+				if d.isProperEntity(c, frame.Lang) {
+					subjNP = upperFirst(topic.Phrase)
+				}
 				parts = append(parts, d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
-					Agent:  grammar.Term{Phrase: grammar.Indefinite(topic.Phrase)},
+					Agent:  grammar.Term{Phrase: subjNP},
 					Action: grammar.Term{Phrase: "be"}, Patient: grammar.Term{Phrase: kindWord}}, chem))
 			}
 			parts = append(parts, d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
@@ -1654,7 +1658,7 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 		}}
 		if n := tally[c.ID]; n > 0 {
 			msg.Slots["count"] = grammar.Filler{Sub: &grammar.Message{Intent: "seen_count",
-				Slots: grammar.TextSlots(map[string]string{"object": "it", "count": grammar.TimesWord(n)})}}
+				Slots: grammar.TextSlots(map[string]string{"object": "it", "count": grammar.TimesWord(n), "n": fmt.Sprintf("%d", n)})}}
 		}
 		if line, ok := d.compose(frame.Lang, msg); ok {
 			return withFacts(withKind(withFact(line)))
@@ -2096,7 +2100,7 @@ func (d *Daemon) definitionClause(lang, subject, kindWord string, chem limbic.St
 // the seen_count construction with the innate realizer as the fallback.
 func (d *Daemon) countClause(lang string, n int, chem limbic.State) string {
 	if line, ok := d.construct(lang, "seen_count",
-		map[string]string{"object": "it", "count": grammar.TimesWord(n)}); ok {
+		map[string]string{"object": "it", "count": grammar.TimesWord(n), "n": fmt.Sprintf("%d", n)}); ok {
 		return line
 	}
 	return d.realizeAs(lang, grammar.Frame{Force: grammar.ForceStatement,

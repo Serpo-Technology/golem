@@ -288,6 +288,16 @@ func (pr *LangProfile) isConsonant(r rune) bool {
 	return (r >= 'a' && r <= 'z') || r > 127
 }
 
+func (pr *LangProfile) vowelCount(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		if pr.isVowel(r) {
+			n++
+		}
+	}
+	return n
+}
+
 func (pr *LangProfile) lastVowelFeat(stem string) (vowelFeat, bool) {
 	vm := pr.vowelsMap()
 	var last vowelFeat
@@ -385,6 +395,14 @@ func (pr *LangProfile) matchesSuffixCond(stem string, conds []string) bool {
 		case "CVC":
 			if n >= 3 && pr.isConsonant(rs[n-1]) && pr.isVowel(rs[n-2]) && pr.isConsonant(rs[n-3]) &&
 				rs[n-1] != 'w' && rs[n-1] != 'x' && rs[n-1] != 'y' {
+				return true
+			}
+		case "1VC":
+			if n >= 2 && pr.isConsonant(rs[n-1]) && pr.vowelCount(rs) == 1 {
+				return true
+			}
+		case "2VC":
+			if n >= 2 && pr.isConsonant(rs[n-1]) && pr.vowelCount(rs) >= 2 {
 				return true
 			}
 		default:
@@ -620,7 +638,15 @@ func (p *Params) addIrregular(lang, feature, lemma, surface string) {
 // InflectMemory applies memory-resident irregulars and ordered MorphRules for
 // (lang, feature) to base.
 func (p *Params) InflectMemory(lang, feature, base string) (string, bool) {
-	p = p.get()
+	return p.get().inflectMemoryDirect(lang, feature, base)
+}
+
+// inflectMemoryDirect applies memory-resident irregulars and MorphRules without
+// calling p.get(), so compile-time bindings (SetDecl) avoid init cycles with Builtin.
+func (p *Params) inflectMemoryDirect(lang, feature, base string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
 	if lang == "" {
 		lang = "en"
 	}
