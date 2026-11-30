@@ -484,6 +484,16 @@ cxn:en:recall_more:plain	It keeps company with {count} more moment(s).	en
 cxn:tr:recall_more:plain	Bununla ilişkili {count} anı daha var.	tr	
 cxn:en:colour_is_kind:plain	{colour} is a colour.	en	
 cxn:tr:colour_is_kind:plain	{colour} bir renktir.	tr	
+cxn:en:see_object_count_one:plain	I see 1 object.	en	
+cxn:tr:see_object_count_one:plain	1 nesne görüyorum.	tr	
+cxn:en:see_object_count:plain	I see {count} objects.	en	
+cxn:tr:see_object_count:plain	{count} nesne görüyorum.	tr	
+cxn:en:see_region_pos:plain	{pos}, I see {desc}.	en	
+cxn:tr:see_region_pos:plain	{pos} {desc} görüyorum.	tr	
+cxn:en:see_region_rel:plain	{rel} {anchor}, I see {desc}.	en	
+cxn:tr:see_region_rel:plain	{anchor} {rel} {desc} görüyorum.	tr	
+cxn:en:see_region_none:plain	I do not see anything {pos}.	en	
+cxn:tr:see_region_none:plain	{pos} bir şey görmüyorum.	tr	
 # Argument-structure constructions: the two-poled form-and-meaning pairs the
 # one engine runs both ways. The value lists the form slots in citation order
 # as role/syn pairs; the category names the predicate role; the surface order

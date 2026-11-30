@@ -86,11 +86,11 @@ def send_audio(addr, wav_bytes, channel="hearing", ask="", lang=""):
             "frames": [{"kind": "audio", "channel": channel, "mime": "audio/wav", "data": b64}],
         }
     else:
-        req = {"cmd": "hear", "channel": channel, "mime": "audio/wav", "media": b64}
+        req = {"cmd": "hear", "channel": channel, "lang": lang, "mime": "audio/wav", "media": b64}
     return send_req(addr, req)
 
 
-def run_mic(addr, channel, chunk_sec, threshold, device):
+def run_mic(addr, channel, chunk_sec, threshold, device, lang=""):
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required on PATH for microphone capture")
     sysname = platform.system()
@@ -111,7 +111,9 @@ def run_mic(addr, channel, chunk_sec, threshold, device):
                 rms = wav_rms(wav_path)
                 if rms < threshold:
                     continue
-                resp = send_audio(addr, open(wav_path, "rb").read(), channel=channel)
+                with open(wav_path, "rb") as fh:
+                    wav_data = fh.read()
+                resp = send_audio(addr, wav_data, channel=channel, lang=lang)
                 if resp.get("say"):
                     print(f"[mic rms={rms:.3f}] golem> {resp['say']}", flush=True)
             except KeyboardInterrupt:
@@ -139,7 +141,7 @@ def main():
         print(resp.get("say") or json.dumps(resp))
     elif args.mic:
         ch = args.channel or "hearing:mic"
-        run_mic(args.addr, ch, args.chunk_sec, args.threshold, args.device)
+        run_mic(args.addr, ch, args.chunk_sec, args.threshold, args.device, lang=args.lang)
     else:
         ap.error("specify --file <path> or --mic")
 

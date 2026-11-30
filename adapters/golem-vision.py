@@ -181,7 +181,7 @@ def capture_camera_png(out_path, device="0"):
     return False
 
 
-def run_stream(addr, mode, interval, device, lang):
+def run_stream(addr, mode, interval, device, lang, once=False):
     last_hash = ""
     print(f"golem-vision: streaming {mode} every {interval}s -> {addr} (Ctrl-C to stop)")
     with tempfile.TemporaryDirectory(prefix="golem-vis-") as tmp:
@@ -190,7 +190,8 @@ def run_stream(addr, mode, interval, device, lang):
             try:
                 ok = capture_screen_png(out_path) if mode == "screen" else capture_camera_png(out_path, device)
                 if ok and os.path.exists(out_path):
-                    raw = open(out_path, "rb").read()
+                    with open(out_path, "rb") as fh:
+                        raw = fh.read()
                     h = hashlib.sha256(raw).hexdigest()
                     if h != last_hash:
                         last_hash = h
@@ -202,6 +203,8 @@ def run_stream(addr, mode, interval, device, lang):
                 return
             except Exception as err:
                 print(f"[{mode}] error: {err}", file=sys.stderr, flush=True)
+            if once:
+                return
             time.sleep(interval)
 
 
@@ -216,6 +219,7 @@ def main():
     ap.add_argument("--max-frames", type=int, default=8, help="max video keyframes to extract")
     ap.add_argument("--interval", type=float, default=3.0, help="seconds between frames in screen/camera mode")
     ap.add_argument("--device", default="0", help="camera device index/path")
+    ap.add_argument("--once", action="store_true", help="capture and send a single screen/camera frame then exit")
     args = ap.parse_args()
 
     if args.mode == "image":
@@ -230,7 +234,7 @@ def main():
                           lang=args.lang, ask=args.ask)
         print(resp.get("say") or json.dumps(resp))
     else:
-        run_stream(args.addr, args.mode, args.interval, args.device, args.lang)
+        run_stream(args.addr, args.mode, args.interval, args.device, args.lang, once=args.once)
 
 
 if __name__ == "__main__":

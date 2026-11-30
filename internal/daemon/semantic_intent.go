@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -71,11 +72,26 @@ var (
 	topicPrepWords = map[string]bool{
 		"about": true, "of": true, "on": true, "hakkında": true,
 	}
+	spatialPosWords = map[string]string{
+		"left": "left", "sol": "left", "solda": "left", "soldaki": "left", "solunda": "left",
+		"right": "right", "sağ": "right", "sağda": "right", "sağdaki": "right", "sağında": "right",
+		"top": "top", "üst": "top", "üstte": "top", "üstteki": "top", "üstünde": "top",
+		"bottom": "bottom", "alt": "bottom", "altta": "bottom", "alttaki": "bottom", "altında": "bottom",
+		"middle": "center", "center": "center", "centre": "center", "orta": "center", "ortada": "center", "ortadaki": "center",
+	}
+	spatialRelWords = map[string]string{
+		"next": "next_to", "beside": "next_to", "near": "next_to", "yanında": "next_to", "yanındaki": "next_to",
+		"above": "above", "below": "below", "solunda": "left_of", "sağında": "right_of", "üstünde": "above", "altında": "below",
+	}
+	objCountWords = map[string]bool{
+		"many": true, "count": true, "objects": true, "things": true, "shapes": true,
+		"kaç": true, "tane": true, "nesne": true, "biçim": true,
+	}
 	// Known non-noun clause words that must never be echoed back as an unknown
 	// noun in "I do not know <phrase> yet".
 	clauseBoilerplateWords = map[string]bool{
 		"i": true, "you": true, "we": true, "they": true, "he": true, "she": true, "it": true, "me": true, "us": true, "them": true,
-		"this": true, "that": true, "these": true, "those": true, "here": true, "there": true, "now": true,
+		"this": true, "that": true, "these": true, "those": true, "here": true, "there": true, "now": true, "one": true,
 		"do": true, "does": true, "did": true, "can": true, "could": true, "would": true, "will": true, "may": true, "might": true,
 		"be": true, "is": true, "am": true, "are": true, "was": true, "were": true, "have": true, "has": true, "had": true,
 		"see": true, "saw": true, "seen": true, "hear": true, "heard": true, "think": true, "know": true, "tell": true, "say": true,
@@ -85,13 +101,18 @@ var (
 		"a": true, "an": true, "the": true, "and": true, "or": true, "not": true, "no": true, "yes": true,
 		"more": true, "else": true, "further": true, "alike": true, "similar": true, "similarity": true, "similarities": true, "common": true,
 		"differ": true, "different": true, "difference": true, "differences": true, "like": true, "opinion": true, "your": true, "my": true,
+		"left": true, "right": true, "top": true, "bottom": true, "middle": true, "center": true, "centre": true,
+		"next": true, "beside": true, "near": true, "above": true, "below": true, "many": true, "objects": true, "things": true, "shapes": true,
 		"ben": true, "bana": true, "sen": true, "o": true, "onu": true, "onun": true, "onlar": true, "biz": true,
-		"bu": true, "bunu": true, "bunun": true, "şu": true, "burada": true, "orada": true,
+		"bu": true, "bunu": true, "bunun": true, "şu": true, "burada": true, "orada": true, "olan": true,
 		"ne": true, "nedir": true, "neler": true, "kim": true, "nerede": true, "nasıl": true, "neden": true, "hangi": true, "var": true, "yok": true,
 		"mı": true, "mi": true, "mu": true, "mü": true, "bir": true, "ve": true, "ile": true, "ya": true, "da": true, "de": true,
 		"hakkında": true, "düşünüyorsun": true, "düşünürsün": true, "düşün": true, "biliyorsun": true, "anlat": true, "bahset": true, "bilgi": true, "ver": true,
 		"daha": true, "fazla": true, "başka": true, "benzer": true, "benzerler": true, "benziyor": true, "ortak": true, "yön": true, "yönü": true, "yönleri": true,
 		"fark": true, "farkı": true, "farklı": true, "farklılık": true, "arasında": true, "arasındaki": true,
+		"sol": true, "solda": true, "soldaki": true, "solunda": true, "sağ": true, "sağda": true, "sağdaki": true, "sağında": true,
+		"üst": true, "üstte": true, "üstteki": true, "üstünde": true, "alt": true, "altta": true, "alttaki": true, "altında": true,
+		"orta": true, "ortada": true, "ortadaki": true, "yanında": true, "yanındaki": true, "kaç": true, "tane": true, "nesne": true, "biçim": true,
 	}
 )
 
@@ -111,6 +132,9 @@ type semanticIntent struct {
 	hasAlike     bool
 	hasDiffer    bool
 	hasTopicPrep bool
+	hasObjCount  bool
+	spatialPos   string
+	spatialRel   string
 	isQuestion   bool
 	isWh         bool
 	isCopular    bool
@@ -169,6 +193,15 @@ func (d *Daemon) analyzeSemanticIntent(frame grammar.Frame, raw string) semantic
 		if topicPrepWords[t] {
 			in.hasTopicPrep = true
 		}
+		if objCountWords[t] {
+			in.hasObjCount = true
+		}
+		if pos, ok := spatialPosWords[t]; ok && in.spatialPos == "" {
+			in.spatialPos = pos
+		}
+		if rel, ok := spatialRelWords[t]; ok && in.spatialRel == "" {
+			in.spatialRel = rel
+		}
 		if t == "like" {
 			hasLikeTok = true
 		}
@@ -212,16 +245,49 @@ func (d *Daemon) planSemanticPerceptual(frame grammar.Frame, raw string) (string
 		(d.sawFragID != 0 && time.Since(d.sawAt) <= 15*time.Second) ||
 		(d.heardFragID != 0 && time.Since(d.heardAt) <= 15*time.Second)
 
-	// 1. Live ostensive object naming right after seeing an image:
-	// "this is a pear", "it is a pear", "that is an apple", "bu bir armut".
-	if !in.isQuestion && recentSee && in.hasDeictic && !in.hasColour && !in.hasAudio {
-		if ans, ok := d.planVisualObjectNaming(frame, in, raw); ok {
-			return ans, true
+	// 1. Live ostensive object or region naming right after seeing an image or hearing a sound:
+	// "the one on the left is an apple", "soldaki bir elma", "this is a pear", "bu bir armut",
+	// or "this is a chime" / "bu bir zil" right after hearing a clip.
+	if !in.isQuestion {
+		if recentSee && len(d.sawSight.cv.Regions) >= 2 && !in.hasAudio {
+			if ans, ok := d.planVisualRegionNaming(frame, in, raw); ok {
+				return ans, true
+			}
 		}
+		if recentSee && in.hasDeictic && !in.hasColour && !in.hasAudio {
+			if ans, ok := d.planVisualObjectNaming(frame, in, raw); ok {
+				return ans, true
+			}
+		}
+		if recentHear && !recentSee && in.hasDeictic && !in.hasColour {
+			if ans, ok := d.planAudioDeicticNaming(frame, in, raw); ok {
+				return ans, true
+			}
+		}
+		return "", false
 	}
 
-	if !in.isQuestion {
-		return "", false
+	// 2a. Multi-object counting & spatial queries about the freshly seen image:
+	// "how many objects do you see?", "what is next to the pear?", "what is on the left?",
+	// "kaç nesne görüyorsun?", "soldaki ne?", "armudun yanında ne var?"
+	if recentSee {
+		if in.hasObjCount && (in.hasVisual || in.hasDeictic || freshTurn || len(d.sawSight.cv.Regions) > 0) {
+			n := len(d.sawSight.cv.Regions)
+			if n == 0 && d.sawCaption != "" {
+				n = 1
+			}
+			return d.realizeObjectCount(in.lang, n), true
+		}
+		if len(d.sawSight.cv.Regions) >= 2 && (in.spatialRel != "" || in.spatialPos != "") {
+			if ans, ok := d.planVisualRelativeQuery(in); ok {
+				return ans, true
+			}
+		}
+		if in.spatialPos != "" && (in.isWh || in.hasVisual || in.hasDeictic || freshTurn) {
+			if ans, ok := d.planVisualPositionalQuery(in); ok {
+				return ans, true
+			}
+		}
 	}
 
 	// 2. Perceptual attribute questions about the freshly seen image:
@@ -378,9 +444,10 @@ func (d *Daemon) planVisualObjectNaming(frame grammar.Frame, in semanticIntent, 
 		return "", false
 	}
 	// Ground this concept directly to the freshly perceived visual moment and
-	// attach the measured classical CV features so future similar images match!
+	// reinforce its intrinsic vis:* prototype so multiple angles/lighting
+	// exemplars converge instead of overwriting earlier views.
 	_ = d.store.LinkRel(c.ID, d.sawFragID, memory.RelGrounds, deliberateName)
-	d.attachVisualFeatures(c.ID, d.sawSight)
+	d.reinforceSensoryFeatures(c.ID, "vis:", intrinsicVisualFeatures(d.sawSight.visualFeatureWeights()))
 	if w, _, err := d.mintWordNode(label, in.lang, d.chem.Snapshot(), time.Now()); err == nil {
 		_ = d.store.LinkRel(w.ID, c.ID, memory.RelNames, deliberateName)
 	}
@@ -389,71 +456,271 @@ func (d *Daemon) planVisualObjectNaming(frame grammar.Frame, in semanticIntent, 
 	return d.realizeOstensiveAck(in.lang, "vision", label), true
 }
 
-// recognizeVisual finds the best matching known concept for a seen image by
-// combining text-caption feature resemblance with direct classical-CV RelFeature
-// (`vis:*`) overlap (so ostensively taught visual objects like "this is a pear"
-// recognize immediately on future photos).
-func (d *Daemon) recognizeVisual(caption string, s sighting) *memory.Fragment {
-	// 1. Check direct vis:* feature overlap against grounded noun concepts first.
-	visFeats := s.visualFeatureWeights()
-	if len(visFeats) > 0 {
-		names := make([]string, 0, len(visFeats))
-		for k := range visFeats {
-			names = append(names, k)
-		}
-		if nodes, err := d.store.FeatureNodesByName(names, time.Now()); err == nil && len(nodes) > 0 {
-			fIDs := make([]uint64, 0, len(nodes))
-			fNameByID := make(map[uint64]string, len(nodes))
-			for nm, fid := range nodes {
-				if fid != 0 {
-					fIDs = append(fIDs, fid)
-					fNameByID[fid] = nm
-				}
+// planAudioDeicticNaming grounds a bare deictic sound label ("this is a chime",
+// "bu bir zil") when a freshly heard clip is in focus without a competing image.
+func (d *Daemon) planAudioDeicticNaming(frame grammar.Frame, in semanticIntent, raw string) (string, bool) {
+	if frame.Force != grammar.ForceStatement || frame.Negate || frame.Comparative {
+		return "", false
+	}
+	if !d.hasIndefPredicate(in.lang, raw) || len(in.tokens) < 3 || !deicticCueWords[in.tokens[0]] {
+		return "", false
+	}
+	label := in.tokens[len(in.tokens)-1]
+	if label == "" || clauseBoilerplateWords[label] || audioCueWords[label] || colourAnchors[label] {
+		return "", false
+	}
+	if in.lang == "tr" {
+		for _, suf := range []string{"dur", "dür", "dır", "dir", "tur", "tür", "tır", "tir"} {
+			if len(label) > len(suf)+2 && strings.HasSuffix(label, suf) {
+				label = strings.TrimSuffix(label, suf)
+				break
 			}
-			if edges, err := d.store.LinksToRel(fIDs, memory.RelFeature); err == nil && len(edges) > 0 {
-				scores := map[uint64]float64{}
-				counts := map[uint64]int{}
-				for _, e := range edges {
-					if e.From == d.sawFragID {
-						continue
+		}
+	}
+	return d.groundSoundConcept(in.lang, label)
+}
+
+// selectRegionByPos picks the segmented VisualRegion best matching a spatial
+// position key ("left", "right", "top", "bottom", "center").
+func selectRegionByPos(regions []VisualRegion, pos string) (int, bool) {
+	if len(regions) == 0 {
+		return -1, false
+	}
+	bestIdx := -1
+	bestScore := 0.0
+	for i, r := range regions {
+		var score float64
+		ok := true
+		switch pos {
+		case "left":
+			if len(regions) == 1 && r.CX >= 0.45 {
+				ok = false
+			}
+			score = 1.0 - r.CX
+		case "right":
+			if len(regions) == 1 && r.CX <= 0.55 {
+				ok = false
+			}
+			score = r.CX
+		case "top":
+			if len(regions) == 1 && r.CY >= 0.45 {
+				ok = false
+			}
+			score = 1.0 - r.CY
+		case "bottom":
+			if len(regions) == 1 && r.CY <= 0.55 {
+				ok = false
+			}
+			score = r.CY
+		case "center":
+			dx, dy := r.CX-0.5, r.CY-0.5
+			dist := math.Sqrt(dx*dx + dy*dy)
+			if len(regions) == 1 && dist > 0.25 {
+				ok = false
+			}
+			score = 1.0 - dist
+		default:
+			ok = false
+		}
+		if ok && (bestIdx < 0 || score > bestScore) {
+			bestIdx = i
+			bestScore = score
+		}
+	}
+	return bestIdx, bestIdx >= 0
+}
+
+// planVisualRegionNaming binds a label to one specific region in a multi-object
+// scene ("the one on the left is an apple", "soldaki bir elma", "the red one is
+// an apple"), reinforcing only that region's intrinsic vis:* features.
+func (d *Daemon) planVisualRegionNaming(frame grammar.Frame, in semanticIntent, raw string) (string, bool) {
+	if frame.Force != grammar.ForceStatement || frame.Negate || frame.Comparative {
+		return "", false
+	}
+	if !d.hasIndefPredicate(in.lang, raw) || len(in.tokens) < 3 {
+		return "", false
+	}
+	label := in.tokens[len(in.tokens)-1]
+	if label == "" || clauseBoilerplateWords[label] || visualCueWords[label] || colourAnchors[label] {
+		return "", false
+	}
+	if in.lang == "tr" {
+		for _, suf := range []string{"dur", "dür", "dır", "dir", "tur", "tür", "tır", "tir"} {
+			if len(label) > len(suf)+2 && strings.HasSuffix(label, suf) {
+				label = strings.TrimSuffix(label, suf)
+				break
+			}
+		}
+	}
+	regions := d.sawSight.cv.Regions
+	idx := -1
+	if in.spatialPos != "" {
+		if i, ok := selectRegionByPos(regions, in.spatialPos); ok {
+			idx = i
+		}
+	}
+	// Allow colour-targeted region naming ("the red one is an apple", "kırmızı olan bir elma").
+	if idx < 0 {
+		for _, t := range in.tokens[:len(in.tokens)-1] {
+			if cell, ok := d.colourCellForWord(t, in.lang); ok {
+				enCol := strings.TrimPrefix(cell.Content, "col:")
+				for i, r := range regions {
+					if strings.EqualFold(r.Color, enCol) {
+						idx = i
+						break
 					}
-					w := visFeats[fNameByID[e.To]]
-					scores[e.From] += w * e.Weight
-					counts[e.From]++
 				}
-				candIDs := make([]uint64, 0, len(scores))
-				for cid, cnt := range counts {
-					if cnt >= 3 {
-						candIDs = append(candIDs, cid)
-					}
-				}
-				if len(candIDs) > 0 {
-					if frags, err := d.store.FragmentsByIDs(candIDs); err == nil {
-						var best *memory.Fragment
-						bestScore := 0.0
-						for _, f := range frags {
-							if f.Kind != memory.KindConcept || f.Category == "relation" || d.scaffoldingConcept(f.ID) {
-								continue
-							}
-							if sc := scores[f.ID]; sc > bestScore {
-								best = f
-								bestScore = sc
-							}
-						}
-						if best != nil && bestScore >= 1.5 {
-							return best
-						}
-					}
+				if idx >= 0 {
+					break
 				}
 			}
 		}
 	}
-	// 2. Fall back to caption-feature resemblance walk.
-	resembled := d.recognize(caption)
-	if len(resembled) > 0 {
-		return resembled[0]
+	if idx < 0 {
+		return "", false
 	}
-	return nil
+	c := d.resolveConceptLang(label, in.lang)
+	if c == nil || d.scaffoldingConcept(c.ID) || c.Category == "relation" {
+		c = d.mintNounConcept(label, in.lang)
+	}
+	if c == nil {
+		return "", false
+	}
+	_ = d.store.LinkRel(c.ID, d.sawFragID, memory.RelGrounds, deliberateName)
+	d.reinforceSensoryFeatures(c.ID, "vis:", regions[idx].visualFeatureWeights())
+	if w, _, err := d.mintWordNode(label, in.lang, d.chem.Snapshot(), time.Now()); err == nil {
+		_ = d.store.LinkRel(w.ID, c.ID, memory.RelNames, deliberateName)
+	}
+	d.sawSight.cv.Regions[idx].Recognized = c
+	d.noteFocus(c)
+	return d.realizeOstensiveAck(in.lang, "vision", label), true
+}
+
+// planVisualPositionalQuery answers "what is on the left?", "what is on the
+// right?", "soldaki ne?", "üstte ne var?" from segmented scene regions.
+func (d *Daemon) planVisualPositionalQuery(in semanticIntent) (string, bool) {
+	if in.spatialPos == "" {
+		return "", false
+	}
+	idx, ok := selectRegionByPos(d.sawSight.cv.Regions, in.spatialPos)
+	if !ok {
+		return d.realizeRegionNone(in.lang, in.spatialPos), true
+	}
+	r := d.sawSight.cv.Regions[idx]
+	if r.Recognized != nil {
+		d.noteFocus(r.Recognized)
+	}
+	return d.realizeRegionReport(in.lang, in.spatialPos, r), true
+}
+
+// planVisualRelativeQuery answers "what is next to the pear?", "what is to the
+// left of the pear?", "armudun yanında ne var?" by locating the anchor object
+// region and finding the neighbor in the requested direction.
+func (d *Daemon) planVisualRelativeQuery(in semanticIntent) (string, bool) {
+	regions := d.sawSight.cv.Regions
+	if len(regions) < 2 {
+		return "", false
+	}
+	// Find an explicit anchor concept or colour named in the query.
+	anchorIdx := -1
+	anchorName := ""
+	for _, t := range in.tokens {
+		if clauseBoilerplateWords[t] || visualCueWords[t] || colourAnchors[t] {
+			continue
+		}
+		if c := d.resolveOpenConcept(t, in.lang); c != nil {
+			for i, r := range regions {
+				if r.Recognized != nil && (r.Recognized.ID == c.ID || d.isA(r.Recognized.ID, c.ID)) {
+					anchorIdx = i
+					anchorName = d.conceptName(c.ID, c.Content, in.lang)
+					break
+				}
+			}
+			if anchorIdx >= 0 {
+				break
+			}
+		}
+		if cell, ok := d.colourCellForWord(t, in.lang); ok {
+			enCol := strings.TrimPrefix(cell.Content, "col:")
+			for i, r := range regions {
+				if strings.EqualFold(r.Color, enCol) {
+					anchorIdx = i
+					anchorName = t
+					break
+				}
+			}
+			if anchorIdx >= 0 {
+				break
+			}
+		}
+	}
+	if anchorIdx < 0 {
+		return "", false
+	}
+	relKey := in.spatialRel
+	if relKey == "" {
+		switch in.spatialPos {
+		case "left":
+			relKey = "left_of"
+		case "right":
+			relKey = "right_of"
+		case "top":
+			relKey = "above"
+		case "bottom":
+			relKey = "below"
+		default:
+			relKey = "next_to"
+		}
+	}
+	anchor := regions[anchorIdx]
+	bestIdx := -1
+	bestDist := 1e9
+	for i, r := range regions {
+		if i == anchorIdx {
+			continue
+		}
+		dx := r.CX - anchor.CX
+		dy := r.CY - anchor.CY
+		switch relKey {
+		case "left_of":
+			if dx >= -0.02 {
+				continue
+			}
+		case "right_of":
+			if dx <= 0.02 {
+				continue
+			}
+		case "above":
+			if dy >= -0.02 {
+				continue
+			}
+		case "below":
+			if dy <= 0.02 {
+				continue
+			}
+		}
+		dist := dx*dx + dy*dy
+		if dist < bestDist {
+			bestDist = dist
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		posFallback := "left"
+		if relKey == "right_of" {
+			posFallback = "right"
+		} else if relKey == "above" {
+			posFallback = "top"
+		} else if relKey == "below" {
+			posFallback = "bottom"
+		}
+		return d.realizeRegionNone(in.lang, posFallback), true
+	}
+	target := regions[bestIdx]
+	if target.Recognized != nil {
+		d.noteFocus(target.Recognized)
+	}
+	return d.realizeRegionRelative(in.lang, relKey, anchorName, target), true
 }
 
 // extractGenuineUnknown filters a fallback topic phrase so GOLEM only says

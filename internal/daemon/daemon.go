@@ -2903,7 +2903,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if len(req.Media) == 0 {
 			return wire.Response{Error: "hear needs audio bytes (wav)"}, false, false
 		}
-		out, err := d.hearClip(req.Channel, req.Media, req.Mime)
+		out, err := d.hearClip(req.Channel, req.Media, req.Mime, req.Lang)
 		if err != nil {
 			return wire.Response{Error: err.Error()}, false, false
 		}

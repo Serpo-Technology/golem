@@ -109,8 +109,8 @@ func (d *Daemon) attachAcousticFeatures(fragmentID uint64, desc AcousticDescript
 
 // hearClip decodes raw WAV bytes, computes deterministic DSP descriptors,
 // stores the perceived sound moment + features + content-addressed audio bytes,
-// and recognizes familiar sounds by feature resemblance.
-func (d *Daemon) hearClip(channel string, data []byte, mime string) (hearOutcome, error) {
+// and recognizes familiar sounds by acoustic feature prototype resemblance.
+func (d *Daemon) hearClip(channel string, data []byte, mime, lang string) (hearOutcome, error) {
 	samples, sr, err := DecodeWAV(data)
 	if err != nil {
 		return hearOutcome{}, err
@@ -122,6 +122,7 @@ func (d *Daemon) hearClip(channel string, data []byte, mime string) (hearOutcome
 	if strings.TrimSpace(mime) == "" {
 		mime = "audio/wav"
 	}
+	lang = normalizeTongue(lang)
 	desc := ExtractAcousticDescriptors(samples, sr)
 	caption := renderHearing(desc)
 	res := d.process(senses.Observation{Channel: ch, Content: caption, At: time.Now()}, true, true)
@@ -141,15 +142,14 @@ func (d *Daemon) hearClip(channel string, data []byte, mime string) (hearOutcome
 	d.heardDesc = desc
 	d.heardAt = time.Now()
 
-	var recFrag *memory.Fragment
+	recFrag := d.recognizeAuditory(caption, desc, res.FragmentID)
 	recognized := ""
-	if resembled := d.recognize(caption); len(resembled) > 0 {
-		recFrag = resembled[0]
+	if recFrag != nil {
 		recognized = recFrag.Content
 		d.noteFocus(recFrag)
 	}
 	d.heardRecognized = recFrag
-	say := d.realizeAuditoryPercept("en", desc, caption, recFrag)
+	say := d.realizeAuditoryPercept(lang, desc, caption, recFrag)
 	d.heardSummary = say
 	return hearOutcome{
 		FragID:     res.FragmentID,
@@ -164,6 +164,35 @@ func (d *Daemon) hearClip(channel string, data []byte, mime string) (hearOutcome
 }
 
 var soundAnchors = map[string]bool{"sound": true, "noise": true, "tone": true, "voice": true, "ses": true}
+
+// groundSoundConcept binds an ostensive sound label to the freshly heard clip,
+// resolving an existing noun concept first so repeated exemplars of the same
+// sound build one multi-exemplar acoustic prototype in memory.
+func (d *Daemon) groundSoundConcept(lang, label string) (string, bool) {
+	lang = normalizeTongue(lang)
+	if d.heardFragID == 0 || time.Since(d.heardAt) > hearingFocusWindow || label == "" {
+		return "", false
+	}
+	c := d.resolveConceptLang(label, lang)
+	if c == nil || d.scaffoldingConcept(c.ID) || c.Category == "relation" {
+		c = d.mintNounConcept(label, lang)
+	}
+	if c == nil {
+		return "", false
+	}
+	_ = d.store.LinkRel(c.ID, d.heardFragID, memory.RelGrounds, deliberateName)
+	d.reinforceSensoryFeatures(c.ID, "aud:", d.heardDesc.featureWeights())
+	w, _, err := d.mintWordNode(label, lang, d.chem.Snapshot(), time.Now())
+	if err != nil {
+		return "", false
+	}
+	if err := d.store.LinkRel(w.ID, c.ID, memory.RelNames, deliberateName); err != nil {
+		return "", false
+	}
+	d.heardRecognized = c
+	d.noteFocus(c)
+	return d.realizeOstensiveAck(lang, "hearing", label), true
+}
 
 // planSoundNaming grounds a sound name told right after GOLEM heard a clip
 // ("that sound is a chime", "this sound is thunder"), linking the spoken word
@@ -194,38 +223,16 @@ func (d *Daemon) planSoundNaming(frame grammar.Frame, raw string) (string, bool)
 	if soundAnchors[label] || colourDeictics[label] || d.gram.IsFunctionWord(frame.Lang, label) {
 		return "", false
 	}
-	lang := frame.Lang
-	if lang == "" {
-		lang = "en"
-	}
-	c, err := d.store.ConceptByTemplate(d.heardCaption)
-	if err != nil || c == nil {
-		// Promote the heard sound caption into a concept node so future clips
-		// with matching acoustic features recognize it immediately.
-		c = &memory.Fragment{
-			Kind:     memory.KindConcept,
-			Category: "noun",
-			Channel:  "hearing",
-			Content:  d.heardCaption,
-			Template: d.heardCaption,
-			Weight:   deliberateName,
-			Time:     time.Now(),
+	lang := normalizeTongue(frame.Lang)
+	if lang == "tr" {
+		for _, suf := range []string{"dur", "dür", "dır", "dir", "tur", "tür", "tır", "tir"} {
+			if len(label) > len(suf)+2 && strings.HasSuffix(label, suf) {
+				label = strings.TrimSuffix(label, suf)
+				break
+			}
 		}
-		if _, err := d.store.Encode(c); err != nil {
-			return "", false
-		}
-		d.attachAcousticFeatures(c.ID, d.heardDesc)
-		_ = d.store.LinkRel(c.ID, d.heardFragID, memory.RelGrounds, deliberateName)
 	}
-	w, _, err := d.mintWordNode(label, lang, d.chem.Snapshot(), time.Now())
-	if err != nil {
-		return "", false
-	}
-	if err := d.store.LinkRel(w.ID, c.ID, memory.RelNames, deliberateName); err != nil {
-		return "", false
-	}
-	d.noteFocus(c)
-	return d.realizeOstensiveAck(lang, "hearing", label), true
+	return d.groundSoundConcept(lang, label)
 }
 
 // planMediaQuestion delegates to the unified semantic perceptual resolver.
@@ -291,7 +298,7 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 					ch = "hearing"
 				}
 			}
-			out, err := d.hearClip(ch, p.Data, p.Mime)
+			out, err := d.hearClip(ch, p.Data, p.Mime, req.Lang)
 			if err != nil {
 				return nil, "", 0, err
 			}

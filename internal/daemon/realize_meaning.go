@@ -455,3 +455,190 @@ func (d *Daemon) realizeColourIsKind(lang, col string) string {
 	}
 	return upperFirst(col) + " is a colour."
 }
+
+// renderRegionCaptionIn describes one segmented VisualRegion's measured
+// shape, colour, and texture in lang.
+func (d *Daemon) renderRegionCaptionIn(r VisualRegion, lang string) string {
+	lang = normalizeTongue(lang)
+	if lang == "tr" {
+		trShape := map[string]string{
+			"round": "yuvarlak", "square": "kare", "tall": "uzun", "long": "uzun",
+			"wide": "geniş", "triangular": "üçgen", "irregular": "düzensiz",
+		}
+		trTex := map[string]string{
+			"striped": "çizgili", "spotted": "benekli", "patterned": "desenli",
+		}
+		adjs := make([]string, 0, 3)
+		if sh := trShape[r.Shape]; sh != "" {
+			adjs = append(adjs, sh)
+		}
+		if col := trInnateColors[r.Color]; col != "" {
+			adjs = append(adjs, col)
+		} else if r.Color != "" {
+			adjs = append(adjs, r.Color)
+		}
+		if tx := trTex[r.Texture]; tx != "" {
+			adjs = append(adjs, tx)
+		}
+		if len(adjs) == 0 {
+			return "bir biçim"
+		}
+		return strings.Join(adjs, " ") + " bir biçim"
+	}
+	adjs := make([]string, 0, 3)
+	if r.Shape != "" {
+		adjs = append(adjs, r.Shape)
+	}
+	if r.Color != "" {
+		adjs = append(adjs, r.Color)
+	}
+	if r.Texture != "" {
+		adjs = append(adjs, r.Texture)
+	}
+	if len(adjs) == 0 {
+		return "a shape"
+	}
+	return d.gram.IndefiniteIn(lang, strings.Join(adjs, " ")+" shape")
+}
+
+func spatialPosSurface(lang, posKey string) string {
+	lang = normalizeTongue(lang)
+	if lang == "tr" {
+		switch posKey {
+		case "left":
+			return "solda"
+		case "right":
+			return "sağda"
+		case "top":
+			return "üstte"
+		case "bottom":
+			return "altta"
+		case "center":
+			return "ortada"
+		}
+	}
+	switch posKey {
+	case "left":
+		return "on the left"
+	case "right":
+		return "on the right"
+	case "top":
+		return "at the top"
+	case "bottom":
+		return "at the bottom"
+	case "center":
+		return "in the middle"
+	}
+	return posKey
+}
+
+func spatialRelSurface(lang, relKey string) string {
+	lang = normalizeTongue(lang)
+	if lang == "tr" {
+		switch relKey {
+		case "left_of":
+			return "solunda"
+		case "right_of":
+			return "sağında"
+		case "above":
+			return "üstünde"
+		case "below":
+			return "altında"
+		default:
+			return "yanında"
+		}
+	}
+	switch relKey {
+	case "left_of":
+		return "to the left of"
+	case "right_of":
+		return "to the right of"
+	case "above":
+		return "above"
+	case "below":
+		return "below"
+	default:
+		return "next to"
+	}
+}
+
+// realizeObjectCount voices how many segmented visual objects are visible.
+func (d *Daemon) realizeObjectCount(lang string, n int) string {
+	lang = normalizeTongue(lang)
+	if n == 1 {
+		if line, ok := d.constructVary(lang, "see_object_count_one", nil); ok {
+			return line
+		}
+		return "I see 1 object."
+	}
+	if line, ok := d.constructVary(lang, "see_object_count", map[string]string{"count": strconv.Itoa(n)}); ok {
+		return line
+	}
+	return "I see " + strconv.Itoa(n) + " objects."
+}
+
+// realizeRegionReport voices what is seen in a positional region plus its
+// recognized object name if one matched.
+func (d *Daemon) realizeRegionReport(lang, posKey string, r VisualRegion) string {
+	lang = normalizeTongue(lang)
+	pos := spatialPosSurface(lang, posKey)
+	desc := d.renderRegionCaptionIn(r, lang)
+	line, ok := d.constructVary(lang, "see_region_pos", map[string]string{"pos": pos, "desc": desc})
+	if !ok {
+		line = upperFirst(pos) + ", I see " + desc + "."
+	}
+	if r.Recognized != nil {
+		recName := d.conceptName(r.Recognized.ID, r.Recognized.Content, lang)
+		if recName == "" {
+			recName = r.Recognized.Content
+		}
+		np := d.realizeIndefForProfile(lang, recName)
+		if looks, ok := d.constructVary(lang, "looks_like", map[string]string{"name": np}); ok {
+			line += " " + looks
+		} else {
+			line += " It looks like " + np + "."
+		}
+	}
+	return line
+}
+
+// realizeRegionRelative voices what is seen next to or relative to an anchor
+// object in the current scene.
+func (d *Daemon) realizeRegionRelative(lang, relKey, anchorName string, r VisualRegion) string {
+	lang = normalizeTongue(lang)
+	rel := spatialRelSurface(lang, relKey)
+	anchor := d.gram.DefiniteNP(lang, "agent", anchorName)
+	if lang == "tr" {
+		anchor = d.gram.Genitive(lang, anchorName)
+	}
+	desc := d.renderRegionCaptionIn(r, lang)
+	line, ok := d.constructVary(lang, "see_region_rel", map[string]string{
+		"rel": rel, "anchor": anchor, "desc": desc,
+	})
+	if !ok {
+		line = upperFirst(rel) + " " + anchor + ", I see " + desc + "."
+	}
+	if r.Recognized != nil {
+		recName := d.conceptName(r.Recognized.ID, r.Recognized.Content, lang)
+		if recName == "" {
+			recName = r.Recognized.Content
+		}
+		np := d.realizeIndefForProfile(lang, recName)
+		if looks, ok := d.constructVary(lang, "looks_like", map[string]string{"name": np}); ok {
+			line += " " + looks
+		} else {
+			line += " It looks like " + np + "."
+		}
+	}
+	return line
+}
+
+// realizeRegionNone reports honestly when nothing occupies the asked region.
+func (d *Daemon) realizeRegionNone(lang, posKey string) string {
+	lang = normalizeTongue(lang)
+	pos := spatialPosSurface(lang, posKey)
+	if line, ok := d.constructVary(lang, "see_region_none", map[string]string{"pos": pos}); ok {
+		return line
+	}
+	return "I do not see anything " + pos + "."
+}

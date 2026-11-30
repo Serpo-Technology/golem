@@ -457,7 +457,13 @@ func (d *Daemon) seeFrame(channel string, data []byte, lang, screenText string) 
 			_ = d.store.LinkRel(res.FragmentID, textRes.FragmentID, memory.RelTemporal, 0.8)
 		}
 	}
-	recognizedFrag := d.recognizeVisual(caption, sight)
+	for i := range sight.cv.Regions {
+		sight.cv.Regions[i].Recognized = d.recognizeVisualRegion(sight.cv.Regions[i], res.FragmentID)
+	}
+	recognizedFrag := d.recognizeVisual(caption, sight, res.FragmentID)
+	if recognizedFrag == nil && len(sight.cv.Regions) == 1 && sight.cv.Regions[0].Recognized != nil {
+		recognizedFrag = sight.cv.Regions[0].Recognized
+	}
 	recognized := ""
 	if recognizedFrag != nil {
 		recognized = recognizedFrag.Content

@@ -3,6 +3,7 @@ package daemon
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"golem/internal/events"
@@ -19,11 +20,16 @@ import (
 
 // VisualRegion is one connected foreground component segmented from the grid.
 type VisualRegion struct {
-	Area  int
-	CX    float64 // normalized horizontal centroid in [0, 1]
-	CY    float64 // normalized vertical centroid in [0, 1]
-	Color string
-	Box   [4]int
+	Area        int
+	CX          float64 // normalized horizontal centroid in [0, 1]
+	CY          float64 // normalized vertical centroid in [0, 1]
+	Color       string
+	Shape       string
+	Texture     string
+	Circularity float64
+	HSVHist     [12]float64
+	Box         [4]int
+	Recognized  *memory.Fragment
 }
 
 // VisualDescriptors holds deterministic classical CV measurements for one seen
@@ -141,6 +147,44 @@ const (
 	hsvFeatureThreshold = 0.18
 )
 
+// computeHSVHist computes the normalized 12-bin HSV histogram (8 hue bins +
+// dark/mid/bright/vivid bins) over a set of foreground pixels.
+func computeHSVHist(fg []pixel) [12]float64 {
+	var hist [12]float64
+	if len(fg) == 0 {
+		return hist
+	}
+	totalN := float64(len(fg))
+	for _, p := range fg {
+		maxc := math.Max(p.r, math.Max(p.g, p.b))
+		minc := math.Min(p.r, math.Min(p.g, p.b))
+		var sat float64
+		if maxc > 0 {
+			sat = (maxc - minc) / maxc
+		}
+		if sat < 0.16 {
+			switch {
+			case maxc < 0.25:
+				hist[8]++ // dark
+			case maxc < 0.72:
+				hist[9]++ // mid
+			default:
+				hist[10]++ // bright
+			}
+			continue
+		}
+		if sat >= 0.55 {
+			hist[11]++ // vivid
+		}
+		h := hue(p.r, p.g, p.b, maxc, minc)
+		hist[hsvHueBin(h)]++
+	}
+	for i := range hist {
+		hist[i] /= totalN
+	}
+	return hist
+}
+
 // extractVisualDescriptors computes HSV histograms, Sobel edge density,
 // contour circularity/shape, 4-connected region segmentation, spatial
 // arrangement, and frame-diff motion from the sampled grid.
@@ -191,39 +235,7 @@ func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]fl
 	}
 
 	// 2. HSV histogram over foreground pixels.
-	if len(fg) > 0 {
-		var chromaN, totalN float64
-		for _, p := range fg {
-			totalN++
-			maxc := math.Max(p.r, math.Max(p.g, p.b))
-			minc := math.Min(p.r, math.Min(p.g, p.b))
-			var sat float64
-			if maxc > 0 {
-				sat = (maxc - minc) / maxc
-			}
-			if sat < 0.16 {
-				switch {
-				case maxc < 0.25:
-					desc.HSVHist[8]++ // dark
-				case maxc < 0.72:
-					desc.HSVHist[9]++ // mid
-				default:
-					desc.HSVHist[10]++ // bright
-				}
-				continue
-			}
-			chromaN++
-			if sat >= 0.55 {
-				desc.HSVHist[11]++ // vivid
-			}
-			h := hue(p.r, p.g, p.b, maxc, minc)
-			desc.HSVHist[hsvHueBin(h)]++
-		}
-		for i := range desc.HSVHist {
-			desc.HSVHist[i] /= totalN
-		}
-		_ = chromaN
-	}
+	desc.HSVHist = computeHSVHist(fg)
 
 	// 3. Sobel edge magnitude density across interior grid pixels.
 	if cols >= 3 && rows >= 3 {
@@ -336,12 +348,35 @@ func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]fl
 				continue
 			}
 			mc := meanColor(comp)
+			compBox := [4]int{minX, minY, maxX, maxY}
+			compAreaBox := float64((maxX - minX + 1) * (maxY - minY + 1))
+			compFill := 0.0
+			if compAreaBox > 0 {
+				compFill = float64(len(comp)) / compAreaBox
+			}
+			compPerim := 0
+			for _, cp := range comp {
+				if cp.x == 0 || !fgMask[cp.y*cols+(cp.x-1)] ||
+					cp.x == cols-1 || !fgMask[cp.y*cols+(cp.x+1)] ||
+					cp.y == 0 || !fgMask[(cp.y-1)*cols+cp.x] ||
+					cp.y == rows-1 || !fgMask[(cp.y+1)*cols+cp.x] {
+					compPerim++
+				}
+			}
+			compCirc := 0.0
+			if compPerim > 0 {
+				compCirc = (4 * math.Pi * float64(len(comp))) / float64(compPerim*compPerim)
+			}
 			regions = append(regions, VisualRegion{
-				Area:  len(comp),
-				CX:    sumX / (float64(len(comp)) * float64(cols)),
-				CY:    sumY / (float64(len(comp)) * float64(rows)),
-				Color: colorWord(mc),
-				Box:   [4]int{minX, minY, maxX, maxY},
+				Area:        len(comp),
+				CX:          sumX / (float64(len(comp)) * float64(cols)),
+				CY:          sumY / (float64(len(comp)) * float64(rows)),
+				Color:       colorWord(mc),
+				Shape:       classifyContour(compBox, compFill, compCirc),
+				Texture:     textureWord(comp),
+				Circularity: compCirc,
+				HSVHist:     computeHSVHist(comp),
+				Box:         compBox,
 			})
 		}
 	}
@@ -483,6 +518,49 @@ func (s sighting) visualFeatureWeights() map[string]float64 {
 		}
 	}
 	return feats
+}
+
+// visualFeatureWeights maps a single segmented VisualRegion's descriptors into
+// the same intrinsic vis:* feature vocabulary used by single-object sightings,
+// allowing region-named objects and whole-frame objects to match each other.
+func (r VisualRegion) visualFeatureWeights() map[string]float64 {
+	feats := map[string]float64{}
+	if r.Color != "" {
+		feats["vis:color:"+r.Color] = 0.9
+	}
+	for i, name := range hsvBinNames {
+		if w := r.HSVHist[i]; w >= hsvFeatureThreshold {
+			feats["vis:hue:"+name] = w
+		}
+	}
+	if r.HSVHist[11] >= 0.35 {
+		feats["vis:tone:vivid"] = r.HSVHist[11]
+	}
+	if r.Shape != "" {
+		feats["vis:shape:"+r.Shape] = 0.85
+	}
+	if r.Texture != "" {
+		feats["vis:texture:"+r.Texture] = 0.8
+	} else {
+		feats["vis:texture:plain"] = 0.5
+	}
+	return feats
+}
+
+// intrinsicVisualFeatures strips scene-incidental layout, region-count, and
+// motion features so object prototype matching generalizes across framing,
+// angles, and multi-object scenes.
+func intrinsicVisualFeatures(feats map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(feats))
+	for k, w := range feats {
+		if strings.HasPrefix(k, "vis:spatial:") || strings.HasPrefix(k, "vis:regions:") ||
+			strings.HasPrefix(k, "vis:motion:") || strings.HasPrefix(k, "vis:event:") ||
+			strings.HasPrefix(k, "vis:region:") {
+			continue
+		}
+		out[k] = w
+	}
+	return out
 }
 
 func (s sighting) featureList() []string {
