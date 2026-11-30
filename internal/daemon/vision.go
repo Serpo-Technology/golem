@@ -84,9 +84,11 @@ func (d *Daemon) planColorNaming(frame grammar.Frame, raw string) (string, bool)
 			break
 		}
 	}
-	// An explicit "colour is X" names a colour outright; a deictic "it is X" does when X
-	// is a new word rather than a known kind, so "it is a ball" is left to naming.
-	deictic := colourDeictics[words[0]] && d.resolveConcept(colour) == nil
+	// An explicit "colour is X" names a colour outright; a deictic "it is X" does
+	// only for a bare adjective (no indefinite article like "this is a pear") when
+	// X is a new word rather than a known kind, so "this is a pear" and "it is a
+	// ball" route to object naming instead of renaming a colour cell.
+	deictic := colourDeictics[words[0]] && !d.hasIndefPredicate(frame.Lang, raw) && d.resolveConcept(colour) == nil
 	if !anchored && !deictic {
 		return "", false
 	}
@@ -447,20 +449,19 @@ func (d *Daemon) seeFrame(channel string, data []byte, lang, screenText string) 
 			_ = d.store.LinkRel(res.FragmentID, textRes.FragmentID, memory.RelTemporal, 0.8)
 		}
 	}
-	say := "I see " + caption + "."
+	recognizedFrag := d.recognizeVisual(caption, sight)
 	recognized := ""
-	if resembled := d.recognize(caption); len(resembled) > 0 {
-		recognized = resembled[0].Content
-		say += " It looks like " + recognized + "."
-		d.noteFocus(resembled[0])
+	if recognizedFrag != nil {
+		recognized = recognizedFrag.Content
+		d.noteFocus(recognizedFrag)
 	}
-	if len(sight.cv.MotionEvents) > 0 {
-		human := make([]string, len(sight.cv.MotionEvents))
-		for i, ev := range sight.cv.MotionEvents {
-			human[i] = strings.ReplaceAll(ev, "_", " ")
-		}
-		say += " Motion: " + strings.Join(human, ", ") + "."
-	}
+	d.sawFragID = res.FragmentID
+	d.sawSight = sight
+	d.sawCaption = caption
+	d.sawRecognized = recognizedFrag
+	d.sawMotion = sight.cv.MotionEvents
+	say := d.realizeVisualPercept(lang, sight, caption, recognizedFrag, sight.cv.MotionEvents)
+	d.sawSummary = say
 	return seeOutcome{
 		FragID:       res.FragmentID,
 		Channel:      ch,

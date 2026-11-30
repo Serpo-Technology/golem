@@ -280,16 +280,22 @@ type Daemon struct {
 	// colour is crimson") grounds the word to what was measured and moves that cell's
 	// prototype toward the raw colour, so colour is learned by being shown and told, not
 	// by a command. It lapses with the conversational moment.
-	sawCell      string
-	sawColor     [3]float64
-	sawAt        time.Time
-	sawFragID    uint64
-	sawSummary   string
-	heardFragID  uint64
-	heardCaption string
-	heardSummary string
-	heardDesc    AcousticDescriptors
-	heardAt      time.Time
+	sawCell         string
+	sawColor        [3]float64
+	sawAt           time.Time
+	sawFragID       uint64
+	sawSight        sighting
+	sawCaption      string
+	sawRecognized   *memory.Fragment
+	sawMotion       []string
+	sawSummary      string
+	turnHadMedia    bool
+	heardFragID     uint64
+	heardCaption    string
+	heardRecognized *memory.Fragment
+	heardSummary    string
+	heardDesc       AcousticDescriptors
+	heardAt         time.Time
 
 	// colourCells are the perceptual colour-sense concepts (percept:col:*), innate
 	// scaffolding a colour word names, kept out of the grown-concept listing the way
@@ -2961,13 +2967,16 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		var mediaPercept *wire.PerceptInfo
 		var mediaSay string
 		var mediaFragID uint64
+		d.turnHadMedia = false
 		if len(req.Media) > 0 || len(req.Frames) > 0 {
 			var err error
 			mediaPercept, mediaSay, mediaFragID, err = d.ingestMediaParts(req)
 			if err != nil {
 				return wire.Response{Error: err.Error()}, false, false
 			}
+			d.turnHadMedia = true
 		}
+		defer func() { d.turnHadMedia = false }()
 		if strings.TrimSpace(req.Content) == "" {
 			if mediaPercept != nil {
 				d.speak(mediaSay)

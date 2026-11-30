@@ -1645,10 +1645,13 @@ func (d *Daemon) planAnswer(frame grammar.Frame, raw string) string {
 		return withFacts(withKind(withFact(strings.Join(parts, " "))))
 	}
 	if topic.Phrase != "" {
-		// An unknown word is admitted and the admission invites the telling that
-		// would teach it; when curiosity is high the follow-up ask asks instead.
-		return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
-			Negate: true, Patient: grammar.Term{Phrase: topic.Phrase}}, chem))
+		if unknownWord, ok := d.extractGenuineUnknown(frame.Lang, topic.Phrase); ok {
+			// A genuinely unknown content word is admitted and invites the telling
+			// that would teach it; multi-word clause fragments of known pronouns
+			// and verbs ("you see here") are never echoed as unknown nouns.
+			return d.withInvite(frame.Lang, d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
+				Negate: true, Patient: grammar.Term{Phrase: unknownWord}}, chem))
+		}
 	}
 	return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement, Action: grammar.Term{Phrase: "know"},
 		Negate: true, Patient: grammar.Term{Phrase: "that"}}, chem)

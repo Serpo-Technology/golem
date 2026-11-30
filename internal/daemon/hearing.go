@@ -141,13 +141,16 @@ func (d *Daemon) hearClip(channel string, data []byte, mime string) (hearOutcome
 	d.heardDesc = desc
 	d.heardAt = time.Now()
 
-	say := "I hear " + caption + "."
+	var recFrag *memory.Fragment
 	recognized := ""
 	if resembled := d.recognize(caption); len(resembled) > 0 {
-		recognized = resembled[0].Content
-		say += " It sounds like " + recognized + "."
-		d.noteFocus(resembled[0])
+		recFrag = resembled[0]
+		recognized = recFrag.Content
+		d.noteFocus(recFrag)
 	}
+	d.heardRecognized = recFrag
+	say := d.realizeAuditoryPercept("en", desc, caption, recFrag)
+	d.heardSummary = say
 	return hearOutcome{
 		FragID:     res.FragmentID,
 		Channel:    ch,
@@ -222,46 +225,12 @@ func (d *Daemon) planSoundNaming(frame grammar.Frame, raw string) (string, bool)
 		return "", false
 	}
 	d.noteFocus(c)
-	return fmt.Sprintf("I hear, that sound is %s.", d.gram.IndefiniteIn(lang, label)), true
+	return d.realizeOstensiveAck(lang, "hearing", label), true
 }
 
-// planMediaQuestion answers immediate perceptual questions about media just
-// seen or heard in the current turn or recent focus window ("what is this?",
-// "what do you see?", "what do you hear?", "what happened?").
+// planMediaQuestion delegates to the unified semantic perceptual resolver.
 func (d *Daemon) planMediaQuestion(frame grammar.Frame, raw string) (string, bool) {
-	if frame.Force != grammar.ForceQuestion {
-		return "", false
-	}
-	q := strings.ToLower(strings.TrimSpace(strings.TrimRight(raw, " ?!.")))
-	recentSee := d.sawFragID != 0 && time.Since(d.sawAt) <= colourFocusWindow
-	recentHear := d.heardFragID != 0 && time.Since(d.heardAt) <= hearingFocusWindow
-	if !recentSee && !recentHear {
-		return "", false
-	}
-	askSee := q == "what do you see" || q == "what did you see" || q == "describe this" || q == "ne görüyorsun"
-	askHear := q == "what do you hear" || q == "what did you hear" || q == "ne duyuyorsun"
-	askWhat := q == "what is this" || q == "what is that" || q == "what happened" || q == "what is happening" || q == "bu nedir" || q == "ne oldu"
-	if !askSee && !askHear && !askWhat {
-		return "", false
-	}
-	// Only intercept generic "what is this/that" when fresh media arrived very
-	// recently (for example attached to this chat turn or within 15 seconds) so
-	// ordinary deictic conversation ("what is that?" about a text topic) stays intact.
-	if askWhat && !((d.sawFragID != 0 && time.Since(d.sawAt) <= 15*time.Second) ||
-		(d.heardFragID != 0 && time.Since(d.heardAt) <= 15*time.Second)) {
-		return "", false
-	}
-	var parts []string
-	if (askSee || askWhat) && recentSee && d.sawSummary != "" {
-		parts = append(parts, d.sawSummary)
-	}
-	if (askHear || askWhat) && recentHear && d.heardSummary != "" {
-		parts = append(parts, d.heardSummary)
-	}
-	if len(parts) == 0 {
-		return "", false
-	}
-	return strings.Join(parts, " "), true
+	return d.planSemanticPerceptual(frame, raw)
 }
 
 // ingestMediaParts processes one or more visual and/or audio attachments on a
@@ -384,17 +353,8 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 			}
 			sort.Strings(percept.MotionEvents)
 		}
-		visSay := "I see " + lastVisual.Caption + "."
-		if lastVisual.Recognized != "" {
-			visSay += " It looks like " + lastVisual.Recognized + "."
-		}
-		if len(percept.MotionEvents) > 0 {
-			human := make([]string, len(percept.MotionEvents))
-			for i, ev := range percept.MotionEvents {
-				human[i] = strings.ReplaceAll(ev, "_", " ")
-			}
-			visSay += " Motion: " + strings.Join(human, ", ") + "."
-		}
+		d.sawMotion = percept.MotionEvents
+		visSay := d.realizeVisualPercept(req.Lang, d.sawSight, lastVisual.Caption, d.sawRecognized, percept.MotionEvents)
 		d.sawSummary = visSay
 		sayParts = append(sayParts, visSay)
 	}
@@ -409,8 +369,9 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 		if percept.Recognized == "" {
 			percept.Recognized = lastAudio.Recognized
 		}
-		d.heardSummary = lastAudio.Say
-		sayParts = append(sayParts, lastAudio.Say)
+		audSay := d.realizeAuditoryPercept(req.Lang, d.heardDesc, lastAudio.Caption, d.heardRecognized)
+		d.heardSummary = audSay
+		sayParts = append(sayParts, audSay)
 	}
 	for f := range featSet {
 		percept.Features = append(percept.Features, f)
