@@ -316,9 +316,9 @@ internal/
                     runtime, the grounded fitness and self-modification, the
                     audited raw edits, the voice, and the demos (basal
                     ganglia, ACC, hypothalamus, and the global workspace)
-gtk/                the Golem Toolkit, a separate Go module: a shared signed
-                    wire client, the gtk console, and the desktop window (Wails
-                    with a Svelte frontend)
+gtk/                the Golem Toolkit: the native Rust + GPUI desktop app (src/)
+                    and the Go console CLI (cmd/gtk), both talking to the brain
+                    over the same signed wire protocol
 adapters/           the transducers that stay outside the brain: reference
                     speech, voice, and host-sense bridges that reach a
                     containerized daemon over the signed transport
@@ -413,9 +413,8 @@ gtk/gtk status
 gtk/gtk search disk
 gtk/gtk audit
 
-# The window: a Wails desktop app (install the Wails CLI once)
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
-cd gtk && wails build && open build/bin/GolemToolkit.app
+# The window: native Rust + GPUI desktop app
+bash gtk/scripts/bundle-macos.sh && open gtk/build/bin/GolemToolkit.app
 ```
 
 ### Configuration
@@ -445,7 +444,7 @@ The daemon reads `~/.golem/config.json` and writes one full of defaults on first
 A glass box deserves an instrument to work it. The Golem Toolkit is that instrument: a separate program from the daemon and the terminal that talks to a running brain over its wire protocol. The brain it works usually runs in a container, reached over the signed network transport, so every request the toolkit sends is signed with the architect's key; it also speaks to a brain beside it on the unix socket, unsigned, when pointed at one. It is two faces of one client, and the daemon stays the only process that writes the database. Its own directory is `gtk/`, and it lives in its own Go module so the daemon's dependency tree stays small; the webview stack lives only here. See [gtk/README.md](gtk/README.md) for how to build and connect it.
 
 - **`gtk`, the console.** A CLI that reads the live graph (`status`, `search`, `concepts`, `cognition`, `audit`, `dump`), authors through grounding (`observe`, `teach`), and performs audited raw surgery (`edit`, `reweight`, `delete`, `mark`).
-- **The window.** A desktop app (Go + Wails, with a Svelte frontend) whose panels are one connection to the brain: a chat that speaks and listens through the browser's own voice, senses that observe and show images to see, the memory search, concepts, and interactive graph the editor had, the decision trail beside a live feed of the brain's own events, its cognition and health, identity for setting trust and enrolling a peer's key, controls for the runtime, voice, consolidation, and retuning, and the connection settings.
+- **The window.** A native Rust + GPUI desktop app with Light, Dark, and System theme support whose sections share one signed connection to the brain: multimodal Chat (text, images, video keyframes + audio, camera/screen/microphone capture, and GOLEM's spontaneous curiosity questions), Senses (live registered-sense telemetry plus visual and auditory perception), Memory (cue search, concepts catalog, and native GPU-rendered memory graph), Mind & Activity (limbic chemistry, cognition health, decision trail, and live event stream), and organized Settings (Appearance, Connection & Keys, Peers & Trust, Brain & Languages, and Advanced Tuning).
 
 Two disciplines keep it honest:
 
