@@ -76,3 +76,34 @@ func TestVoiceControl(t *testing.T) {
 		t.Fatal("an unknown subcommand must be refused")
 	}
 }
+
+func TestVoiceChannelsSeparateSpeechThoughtAndPercept(t *testing.T) {
+	d, _ := testDaemon(t)
+	d.home = t.TempDir()
+	log, err := events.Open(d.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	d.events = log
+	d.voiceOn = true
+
+	d.speak("Direct answer.")
+	d.sayLine("I was thinking: quiet topic")
+	d.speakOn("percept", "I see a tall gray form.")
+
+	raw, err := os.ReadFile(filepath.Join(d.home, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"channel":"speech"`) || !strings.Contains(s, `"tpl":"Direct answer."`) {
+		t.Fatalf("expected direct speech tagged with channel speech, got:\n%s", s)
+	}
+	if !strings.Contains(s, `"channel":"thought"`) || !strings.Contains(s, `"tpl":"I was thinking: quiet topic"`) {
+		t.Fatalf("expected inner thought tagged with channel thought, got:\n%s", s)
+	}
+	if !strings.Contains(s, `"channel":"percept"`) || !strings.Contains(s, `"tpl":"I see a tall gray form."`) {
+		t.Fatalf("expected ambient percept tagged with channel percept, got:\n%s", s)
+	}
+}

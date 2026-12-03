@@ -1040,7 +1040,7 @@ func (d *Daemon) maybeVolunteer() {
 		return
 	}
 	if line, ok := d.volunteerRemark("en"); ok {
-		d.speak(line)
+		d.speakOn("thought", line)
 		d.lastVolunteer = now
 	}
 }

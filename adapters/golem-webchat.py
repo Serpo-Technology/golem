@@ -173,6 +173,10 @@ header {
 .msg.percept {
   align-self: flex-start; background: var(--percept); border-color: var(--accent); max-width: 92%;
 }
+.msg.thought {
+  align-self: flex-start; background: transparent; border-style: dashed;
+  color: var(--muted); font-style: italic; font-size: 13px; max-width: 82%;
+}
 .msg-meta {
   font-size: 11px; opacity: 0.78; margin-bottom: 4px; display: flex; justify-content: space-between; gap: 10px;
 }
@@ -276,8 +280,8 @@ header {
       <option value="la">LA</option>
       <option value="es">ES</option>
     </select>
-    <button id="ttsBtn" class="hdr-btn" type="button" title="Speak GOLEM replies on this device">Speak</button>
-    <button id="stopSpeakBtn" class="hdr-btn" type="button" title="Stop speaking on phone and Mac">Stop</button>
+    <button id="masterVoiceBtn" class="hdr-btn" type="button" title="Enable or disable speaking persistently on Mac and phone">Voice: ON</button>
+    <button id="stopSpeakBtn" class="hdr-btn" type="button" title="Stop speaking now on phone and Mac">Stop</button>
     <button id="drawerBtn" class="hdr-btn" type="button">Controls</button>
   </header>
 
@@ -331,10 +335,11 @@ header {
     </div>
     <div class="card">
       <strong>Voice &amp; Speech</strong>
-      <div id="voiceStatusLine">Mac speaker: on | Brain voice: on</div>
+      <div id="voiceStatusLine">Mac speaker: on | Phone TTS: off | Brain voice: on</div>
       <div class="row">
         <button id="drawerStopSpeakBtn" class="btn primary" type="button">Stop Speaking Now</button>
         <button id="hostSpeakToggleBtn" class="btn" type="button">Mute Mac Speaker</button>
+        <button id="ttsBtn" class="btn" type="button">Phone TTS: OFF</button>
         <button id="brainVoiceToggleBtn" class="btn" type="button">Turn Brain Voice Off</button>
       </div>
     </div>
@@ -387,7 +392,15 @@ let activeAudio = null;
 const seenKeys = new Set();
 
 $("langSel").value = currentLang;
-if (speakEnabled) $("ttsBtn").classList.add("active");
+
+function syncMasterVoiceUI() {
+  const anyOn = (!hostSpeakMuted && brainVoiceOn) || speakEnabled;
+  $("masterVoiceBtn").textContent = anyOn ? "Voice: ON" : "Voice: OFF";
+  $("masterVoiceBtn").classList.toggle("active", anyOn);
+  $("ttsBtn").textContent = speakEnabled ? "Phone TTS: ON" : "Phone TTS: OFF";
+  $("ttsBtn").classList.toggle("active", speakEnabled);
+}
+syncMasterVoiceUI();
 
 function showAuth(msg) {
   $("authView").classList.remove("hidden");
@@ -447,9 +460,11 @@ function updateVoiceUI(v) {
   if (v.stop) cancelLocalAudio();
   $("voiceStatusLine").textContent =
     "Mac speaker: " + (hostSpeakMuted ? "muted" : "on") +
+    " | Phone TTS: " + (speakEnabled ? "on" : "off") +
     " | Brain voice: " + (brainVoiceOn ? "on" : "off");
   $("hostSpeakToggleBtn").textContent = hostSpeakMuted ? "Unmute Mac Speaker" : "Mute Mac Speaker";
   $("brainVoiceToggleBtn").textContent = brainVoiceOn ? "Turn Brain Voice Off" : "Turn Brain Voice On";
+  syncMasterVoiceUI();
 }
 
 function msgKey(item) {
@@ -640,7 +655,22 @@ $("langSel").addEventListener("change", () => {
 $("ttsBtn").addEventListener("click", () => {
   speakEnabled = !speakEnabled;
   localStorage.setItem("golem_speak", speakEnabled ? "1" : "0");
-  $("ttsBtn").classList.toggle("active", speakEnabled);
+  if (!speakEnabled) cancelLocalAudio();
+  updateVoiceUI({});
+});
+
+$("masterVoiceBtn").addEventListener("click", async () => {
+  const currentlyOn = (!hostSpeakMuted && brainVoiceOn) || speakEnabled;
+  if (currentlyOn) {
+    speakEnabled = false;
+    localStorage.setItem("golem_speak", "0");
+    cancelLocalAudio();
+    await postVoice({ host_muted: true });
+  } else {
+    speakEnabled = true;
+    localStorage.setItem("golem_speak", "1");
+    await postVoice({ host_muted: false, brain_voice: true });
+  }
 });
 
 $("camBtn").addEventListener("click", () => $("photoInput").click());
@@ -1144,7 +1174,13 @@ class WebChatState:
                                 label = "You" if role == "human" else spk
                                 self.record_chat(role, label, text)
                             elif ev_type == "say":
-                                self.record_chat("golem", "GOLEM", text)
+                                ch = (ev.get("channel") or "").strip().lower()
+                                if ch == "thought" or text.lower().startswith("i was thinking:"):
+                                    self.record_chat("thought", "GOLEM (thought)", text)
+                                elif ch == "percept" or ch.startswith(("vision:", "hearing:")):
+                                    self.record_chat("percept", "Perception", text)
+                                else:
+                                    self.record_chat("golem", "GOLEM", text)
             except Exception:
                 self.stop_event.wait(2.0)
 

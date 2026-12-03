@@ -72,6 +72,16 @@ def speak_utterance(tts, text, control_file="", last_stop_seq=0, popen_fn=subpro
     return last_stop_seq, stopped
 
 
+def is_audible_speech(ev):
+    ch = (ev.get("channel") or "").strip().lower()
+    if ch in ("thought", "percept") or ch.startswith(("vision:", "hearing:")):
+        return False
+    tpl = (ev.get("tpl") or "").strip()
+    if not tpl or tpl.lower().startswith("i was thinking:"):
+        return False
+    return True
+
+
 def should_skip_repeat(last_spoken, text, now, repeat_cooldown):
     if repeat_cooldown <= 0:
         return False
@@ -114,6 +124,10 @@ def run(addr, tts, control_file="", max_events=0, repeat_cooldown=45.0):
                             raise RuntimeError(ev["error"])
                         if ev.get("ev") == "say" and ev.get("tpl"):
                             text = ev["tpl"]
+                            if not is_audible_speech(ev):
+                                ch = (ev.get("channel") or "thought").strip()
+                                print(f"say [{ch}]:", text, flush=True)
+                                continue
                             muted, cur_seq = read_voice_control(control_file)
                             last_stop_seq = max(last_stop_seq, cur_seq)
                             if muted:

@@ -377,20 +377,24 @@ class WebChatServerTests(unittest.TestCase):
         self.assertTrue(v_res2["voice"]["brain_voice"])
         self.assertTrue(self.daemon.voice_enabled)
 
-        # SSE /api/stream receives pushed daemon say events
+        # SSE /api/stream receives pushed daemon say events split across speech vs thought
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         sse_req = urllib.request.Request(self.base + "/api/stream", headers={"Cookie": cookie_kv})
         with opener.open(sse_req, timeout=5) as resp:
             first_line = resp.readline()
             self.assertEqual(first_line.strip(), b": connected")
-            self.daemon.push_event({"ev": "say", "tpl": "I hear wind outside."})
+            self.daemon.push_event({"ev": "say", "channel": "thought", "tpl": "quiet inner thought"})
+            self.daemon.push_event({"ev": "say", "channel": "speech", "tpl": "I hear wind outside."})
             collected = []
-            for _ in range(10):
+            for _ in range(15):
                 line = resp.readline().decode("utf-8", errors="replace").strip()
                 collected.append(line)
                 if "I hear wind outside." in line:
                     break
-            self.assertTrue(any("I hear wind outside." in ln for ln in collected))
+            joined = "\n".join(collected)
+            self.assertIn('"role": "thought"', joined)
+            self.assertIn('"role": "golem"', joined)
+            self.assertIn("I hear wind outside.", joined)
 
 
 class SpeakAdapterTests(unittest.TestCase):
@@ -432,6 +436,14 @@ class SpeakAdapterTests(unittest.TestCase):
         self.assertTrue(speak_mod.should_skip_repeat(hist, "I see a boulder.", 120.0, 45.0))
         self.assertFalse(speak_mod.should_skip_repeat(hist, "I see a wolf.", 121.0, 45.0))
         self.assertFalse(speak_mod.should_skip_repeat(hist, "I see a boulder.", 150.0, 45.0))
+
+    def test_is_audible_speech_filters_thoughts_and_percepts(self):
+        self.assertTrue(speak_mod.is_audible_speech({"ev": "say", "tpl": "Yes, a dog is an animal."}))
+        self.assertTrue(speak_mod.is_audible_speech({"ev": "say", "channel": "speech", "tpl": "Yes."}))
+        self.assertFalse(speak_mod.is_audible_speech({"ev": "say", "channel": "thought", "tpl": "a cat is a pet"}))
+        self.assertFalse(speak_mod.is_audible_speech({"ev": "say", "channel": "percept", "tpl": "I see a round red form."}))
+        self.assertFalse(speak_mod.is_audible_speech({"ev": "say", "channel": "vision:camera", "tpl": "I see a form."}))
+        self.assertFalse(speak_mod.is_audible_speech({"ev": "say", "tpl": "I was thinking: quiet topic"}))
 
 
 class VisionGatingTests(unittest.TestCase):

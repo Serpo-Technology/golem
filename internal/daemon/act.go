@@ -363,13 +363,13 @@ func (d *Daemon) actConsolidateNow() (outcome string, fruitful bool) {
 }
 
 // sayLine carries an unprompted sentence to whoever is listening: the
-// daemon log always, the voice when it is on.
+// daemon log always, and as a thought-tagged say event when the voice is on.
 func (d *Daemon) sayLine(line string) {
 	if line == "" {
 		return
 	}
 	fmt.Fprintf(d.out, "golem: %s\n", line)
-	d.speak(line)
+	d.speakOn("thought", line)
 }
 
 // remarkOn builds a grounded comment about a concept: what kind of thing

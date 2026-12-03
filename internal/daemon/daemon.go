@@ -2883,7 +2883,15 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if err != nil {
 			return wire.Response{Error: err.Error()}, false, false
 		}
-		d.speak(say)
+		perceptCh := req.Channel
+		if percept != nil && percept.Channel != "" {
+			perceptCh = percept.Channel
+		}
+		if strings.HasPrefix(perceptCh, "vision:") || strings.HasPrefix(perceptCh, "hearing:") {
+			d.speakOn("percept", say)
+		} else {
+			d.speak(say)
+		}
 		resp := wire.Response{OK: true, Say: say, Percept: percept}
 		if fragID != 0 {
 			resp.Observe = &wire.ObserveResult{FragmentID: fragID, Conscious: true}
@@ -2908,7 +2916,11 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 			return wire.Response{Error: err.Error()}, false, false
 		}
 		d.heardSummary = out.Say
-		d.speak(out.Say)
+		if strings.HasPrefix(out.Channel, "hearing:") {
+			d.speakOn("percept", out.Say)
+		} else {
+			d.speak(out.Say)
+		}
 		resp := wire.Response{
 			OK:      true,
 			Say:     out.Say,

@@ -386,13 +386,17 @@ impl GolemApp {
                         .map(|t| t.elapsed() < Duration::from_secs(3))
                         .unwrap_or(false);
                 if !is_echo {
+                    let is_thought = ev.channel == "thought"
+                        || ev.channel == "percept"
+                        || fresh.to_lowercase().starts_with("i was thinking:");
+                    let is_speech = (ev.channel.is_empty() || ev.channel == "speech") && !is_thought;
                     let is_q = fresh.ends_with('?')
                         || fresh.contains("Tell me, if you know")
                         || fresh.to_lowercase().starts_with("what is ");
                     self.push_turn(ChatTurn {
                         from_user: false,
                         text: fresh.clone(),
-                        unprompted: true,
+                        unprompted: is_thought,
                         is_question: is_q,
                         note: false,
                         is_error: false,
@@ -401,7 +405,7 @@ impl GolemApp {
                         features: Vec::new(),
                         motion: Vec::new(),
                     });
-                    if self.voice_aloud {
+                    if self.voice_aloud && is_speech {
                         let vname = self
                             .status
                             .as_ref()

@@ -20,13 +20,21 @@ import (
 // Whether the voice is on and which voice an adapter should prefer are runtime
 // state, adjusted over the socket by golem voice and persisted to the config.
 
-// speak emits one sentence as a say event when the voice is on, for an external
-// speaker to render. Called only from the brain loop.
+// speak emits one spoken dialogue sentence as a say event on the "speech"
+// channel when the voice is on, for an external speaker to render. Called only
+// from the brain loop.
 func (d *Daemon) speak(text string) {
+	d.speakOn("speech", text)
+}
+
+// speakOn emits a say event tagged with channel ("speech", "thought", or
+// "percept") when the voice is on so external speakers can voice direct speech
+// aloud while keeping inner thoughts and ambient perceptions quiet.
+func (d *Daemon) speakOn(channel, text string) {
 	if !d.voiceOn || text == "" {
 		return
 	}
-	d.event(events.Event{Ev: "say", Tpl: wire.Clip(text, 240)})
+	d.event(events.Event{Ev: "say", Channel: channel, Tpl: wire.Clip(text, 240)})
 }
 
 // handleVoice is the runtime control surface of the speech effector:

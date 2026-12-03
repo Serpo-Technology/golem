@@ -20,6 +20,7 @@ HOST_CAMERA=0
 HOST_SCREEN=0
 HOST_MIC=0
 HOST_SPEAK=0
+NO_SPEAK=0
 HOST_SENSES=0
 HOST_SYSLOG=0
 CAFFEINATE=0
@@ -44,6 +45,7 @@ Options:
   --host-screen           Stream Mac desktop frames via golem-vision.py
   --host-mic              Stream Mac microphone clips via golem-hear.py
   --host-speak            Speak GOLEM replies on Mac via golem-speak.py
+  --no-speak              Disable host Mac speaker even when --host-all is set
   --host-senses           Feed Mac vitals + frontmost app via golem-senses.py
   --host-syslog           Also include throttled macOS error log stream in host-senses
   --host-all              Enable camera, mic, speaker, and host vitals/app senses
@@ -68,13 +70,16 @@ while [ "$#" -gt 0 ]; do
     --host-camera) HOST_CAMERA=1; shift ;;
     --host-screen) HOST_SCREEN=1; shift ;;
     --host-mic) HOST_MIC=1; shift ;;
-    --host-speak) HOST_SPEAK=1; shift ;;
+    --host-speak) HOST_SPEAK=1; NO_SPEAK=0; shift ;;
+    --no-speak) HOST_SPEAK=0; NO_SPEAK=1; shift ;;
     --host-senses) HOST_SENSES=1; shift ;;
     --host-syslog) HOST_SENSES=1; HOST_SYSLOG=1; shift ;;
     --host-all)
       HOST_CAMERA=1
       HOST_MIC=1
-      HOST_SPEAK=1
+      if [ "$NO_SPEAK" -eq 0 ]; then
+        HOST_SPEAK=1
+      fi
       HOST_SENSES=1
       shift
       ;;
