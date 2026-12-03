@@ -277,6 +277,7 @@ header {
       <option value="es">ES</option>
     </select>
     <button id="ttsBtn" class="hdr-btn" type="button" title="Speak GOLEM replies on this device">Speak</button>
+    <button id="stopSpeakBtn" class="hdr-btn" type="button" title="Stop speaking on phone and Mac">Stop</button>
     <button id="drawerBtn" class="hdr-btn" type="button">Controls</button>
   </header>
 
@@ -329,6 +330,15 @@ header {
       </div>
     </div>
     <div class="card">
+      <strong>Voice &amp; Speech</strong>
+      <div id="voiceStatusLine">Mac speaker: on | Brain voice: on</div>
+      <div class="row">
+        <button id="drawerStopSpeakBtn" class="btn primary" type="button">Stop Speaking Now</button>
+        <button id="hostSpeakToggleBtn" class="btn" type="button">Mute Mac Speaker</button>
+        <button id="brainVoiceToggleBtn" class="btn" type="button">Turn Brain Voice Off</button>
+      </div>
+    </div>
+    <div class="card">
       <strong>AI Peer Conversation</strong>
       <div id="peerStatusLine">Waiting for peer status...</div>
       <div class="row">
@@ -371,6 +381,9 @@ let recChunks = [];
 let recStream = null;
 let speechRec = null;
 let currentPeerPaused = false;
+let hostSpeakMuted = false;
+let brainVoiceOn = true;
+let activeAudio = null;
 const seenKeys = new Set();
 
 $("langSel").value = currentLang;
@@ -385,6 +398,16 @@ function showAuth(msg) {
 function showApp() {
   $("authView").classList.add("hidden");
   $("appView").classList.remove("hidden");
+}
+
+function cancelLocalAudio() {
+  if ("speechSynthesis" in window) {
+    try { window.speechSynthesis.cancel(); } catch (_) {}
+  }
+  if (activeAudio) {
+    try { activeAudio.pause(); } catch (_) {}
+    activeAudio = null;
+  }
 }
 
 function speakText(text) {
@@ -405,11 +428,28 @@ function speakText(text) {
     body: JSON.stringify({ text, lang: currentLang }),
   }).then((r) => r.ok ? r.blob() : null).then((blob) => {
     if (!blob) return;
+    cancelLocalAudio();
     const url = URL.createObjectURL(blob);
     const a = new Audio(url);
-    a.onended = () => URL.revokeObjectURL(url);
+    activeAudio = a;
+    a.onended = () => {
+      if (activeAudio === a) activeAudio = null;
+      URL.revokeObjectURL(url);
+    };
     a.play().catch(() => {});
   }).catch(() => {});
+}
+
+function updateVoiceUI(v) {
+  if (!v) return;
+  if (typeof v.host_muted === "boolean") hostSpeakMuted = v.host_muted;
+  if (typeof v.brain_voice === "boolean") brainVoiceOn = v.brain_voice;
+  if (v.stop) cancelLocalAudio();
+  $("voiceStatusLine").textContent =
+    "Mac speaker: " + (hostSpeakMuted ? "muted" : "on") +
+    " | Brain voice: " + (brainVoiceOn ? "on" : "off");
+  $("hostSpeakToggleBtn").textContent = hostSpeakMuted ? "Unmute Mac Speaker" : "Mute Mac Speaker";
+  $("brainVoiceToggleBtn").textContent = brainVoiceOn ? "Turn Brain Voice Off" : "Turn Brain Voice On";
 }
 
 function msgKey(item) {
@@ -536,6 +576,7 @@ async function loadState() {
   (data.history || []).forEach((it) => appendMessage(it, false));
   updateStats(data.status, data.chem);
   updatePeerUI(data.peer_control, data.peer_status);
+  updateVoiceUI(data.voice);
   connectStream();
   return true;
 }
@@ -558,6 +599,11 @@ function connectStream() {
     try {
       const p = JSON.parse(e.data);
       updatePeerUI(p.peer_control, p.peer_status);
+    } catch (_) {}
+  });
+  eventSrc.addEventListener("voice", (e) => {
+    try {
+      updateVoiceUI(JSON.parse(e.data));
     } catch (_) {}
   });
 }
@@ -770,6 +816,26 @@ $("peerSaveBtn").addEventListener("click", () => postPeer({
   interval: Number($("peerInterval").value) || 120,
   lang: currentLang,
 }));
+
+async function postVoice(payload) {
+  const res = await fetch("/api/voice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  updateVoiceUI(data.voice);
+}
+
+async function stopAllSpeech() {
+  cancelLocalAudio();
+  await postVoice({ action: "stop" });
+}
+
+$("stopSpeakBtn").addEventListener("click", stopAllSpeech);
+$("drawerStopSpeakBtn").addEventListener("click", stopAllSpeech);
+$("hostSpeakToggleBtn").addEventListener("click", () => postVoice({ host_muted: !hostSpeakMuted }));
+$("brainVoiceToggleBtn").addEventListener("click", () => postVoice({ brain_voice: !brainVoiceOn }));
 
 loadState();
 </script>
@@ -1006,14 +1072,34 @@ class WebChatState:
         if not self.control_file:
             return {}, None
         ctrl, _ = self.read_peer()
-        for k in ("paused", "active", "backend", "model", "lang", "topic", "interval", "human_activity_at"):
+        for k in ("paused", "active", "backend", "model", "lang", "topic", "interval",
+                  "human_activity_at", "host_speak_muted"):
             if k in patch and patch[k] is not None:
                 ctrl[k] = patch[k]
         if patch.get("nudge"):
             ctrl["nudge_seq"] = int(ctrl.get("nudge_seq") or 0) + 1
+        if patch.get("stop_speak"):
+            ctrl["stop_speak_seq"] = int(ctrl.get("stop_speak_seq") or 0) + 1
         _atomic_write_json(self.control_file, ctrl)
         self.broadcast_peer()
         return self.read_peer()
+
+    def broadcast_voice(self, voice_obj):
+        with self.lock:
+            subs = list(self.subscribers)
+        self._fanout(subs, "voice", voice_obj)
+
+    def read_voice_state(self, status_resp=None):
+        ctrl, _ = self.read_peer()
+        host_muted = bool(ctrl.get("host_speak_muted", False))
+        brain_voice = True
+        if status_resp and isinstance(status_resp.get("voice"), dict):
+            v = status_resp["voice"]
+            if "enabled" in v:
+                brain_voice = bool(v["enabled"])
+            elif "Enabled" in v:
+                brain_voice = bool(v["Enabled"])
+        return {"host_muted": host_muted, "brain_voice": brain_voice}
 
     def mark_human_activity(self):
         if self.control_file:
@@ -1128,12 +1214,14 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as err:
                 status_resp = {"ok": False, "error": str(err)}
             ctrl, st = self.state.read_peer()
+            voice_state = self.state.read_voice_state(status_resp)
             with self.state.lock:
                 hist = list(self.state.history)
             self._send_json(200, {
                 "ok": True,
                 "status": status_resp.get("status"),
                 "chem": status_resp.get("chem"),
+                "voice": voice_state,
                 "history": hist,
                 "peer_control": ctrl,
                 "peer_status": st,
@@ -1339,6 +1427,44 @@ class _Handler(BaseHTTPRequestHandler):
                     return
             ctrl, st = self.state.update_peer(body)
             self._send_json(200, {"ok": True, "peer_control": ctrl, "peer_status": st})
+            return
+
+        if path == "/api/voice":
+            voice_info = self.state.read_voice_state()
+            if body.get("action") == "stop":
+                self.state.update_peer({"stop_speak": True})
+                voice_info["stop"] = True
+            if "host_muted" in body:
+                muted = bool(body["host_muted"])
+                patch = {"host_speak_muted": muted}
+                if muted:
+                    patch["stop_speak"] = True
+                self.state.update_peer(patch)
+                voice_info["host_muted"] = muted
+                if muted:
+                    voice_info["stop"] = True
+            if "brain_voice" in body:
+                want = bool(body["brain_voice"])
+                try:
+                    vresp = self.state.send_daemon({
+                        "cmd": "voice",
+                        "arg": "on" if want else "off",
+                    }, timeout=10)
+                    voice_info["brain_voice"] = want
+                    if isinstance(vresp.get("voice"), dict) and "enabled" in vresp["voice"]:
+                        voice_info["brain_voice"] = bool(vresp["voice"]["enabled"])
+                except Exception as err:
+                    self._send_json(502, {"ok": False, "error": str(err)})
+                    return
+            else:
+                try:
+                    vresp = self.state.send_daemon({"cmd": "voice", "arg": "status"}, timeout=5)
+                    if isinstance(vresp.get("voice"), dict) and "enabled" in vresp["voice"]:
+                        voice_info["brain_voice"] = bool(vresp["voice"]["enabled"])
+                except Exception:
+                    pass
+            self.state.broadcast_voice(voice_info)
+            self._send_json(200, {"ok": True, "voice": voice_info})
             return
 
         self._send_json(404, {"ok": False, "error": "not found"})

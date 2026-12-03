@@ -28,19 +28,22 @@ import time
 import urllib.request
 
 REGISTER_PROMPT = (
-    "You are conversing with a curious symbolic cognitive agent named GOLEM. "
-    "Reply with ONE or TWO short, plain declarative sentences in simple present tense "
-    "or one crisp question. Use clear subject-verb-object or is-a forms like "
-    "'a lynx is a mammal' or 'a lynx hunts rabbits'. Avoid metaphors, lists, "
-    "markdown, emojis, or extra commentary."
+    "You are talking to GOLEM, a symbolic cognitive agent with a compact grammar parser. "
+    "Output 1 or 2 VERY SHORT, literal sentences (3 to 7 words each). "
+    "Use ONLY simple patterns GOLEM parses directly:\n"
+    "  Good: 'a nail is a fastener', 'a hammer hits a nail', 'a wolf is bigger than a fox', "
+    "'if a glass falls, it breaks', 'is a hammer a tool?'\n"
+    "  Never use: relative clauses ('that/which/who ...'), stacked 'of ... with ...' phrases, "
+    "three-adjective chains, markdown, lists, or emojis."
 )
 
 ACTIVE_PROMPT = (
-    "You are an AI conversation partner and patient teacher talking to GOLEM, "
-    "a neuro-symbolic cognitive agent that builds an explicit concept graph. "
-    "Teach ONE concrete fact or rule, or ask ONE simple question tied to concepts "
-    "GOLEM already knows. Write 1 or 2 short, plain grammatical sentences in simple "
-    "present or simple past tense, with no markdown, lists, emojis, or meta-talk."
+    "You are an AI partner teaching GOLEM step by step. Teach ONE concrete fact or rule, "
+    "or ask ONE short yes/no or what-is question tied to words GOLEM already knows. "
+    "Write 1 or 2 VERY SHORT simple sentences (3 to 7 words each).\n"
+    "Good patterns: 'a swan is a bird', 'a swan swims', 'a nail holds wood', "
+    "'a hammer is heavier than a nail', 'if iron gets wet, it rusts'.\n"
+    "Avoid relative clauses ('that people use...'), long prepositional chains, markdown, or emojis."
 )
 
 
@@ -327,6 +330,9 @@ def _build_active_prompt(recent_turns, concepts, topic, recent_self):
         lines.append("Recent dialogue:")
         for spk, txt in list(recent_turns)[-8:]:
             lines.append(f"  {spk}: {txt}")
+        last_golem = next((txt for spk, txt in reversed(recent_turns) if spk == "golem"), "")
+        if "did not understand" in last_golem.lower():
+            lines.append("Hint: your previous sentence was too complex for GOLEM's parser. Use a simple 4 to 6 word clause like 'a X is a Y' or 'a X <verb>s a Y'.")
     if recent_self:
         lines.append("Do not repeat your recent statements: " + " | ".join(list(recent_self)[-4:]))
     lines.append("Your next turn for GOLEM:")

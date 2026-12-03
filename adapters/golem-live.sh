@@ -21,6 +21,7 @@ HOST_SCREEN=0
 HOST_MIC=0
 HOST_SPEAK=0
 HOST_SENSES=0
+CAFFEINATE=0
 TUNNEL=0
 TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
 
@@ -44,6 +45,7 @@ Options:
   --host-speak            Speak GOLEM replies on Mac via golem-speak.py
   --host-senses           Feed Mac load/syslog/window via golem-senses.py
   --host-all              Enable camera, mic, speaker, and host senses
+  --caffeinate            Keep macOS awake during idle periods (allows display sleep)
   --tunnel                Start cloudflared Quick Tunnel for HTTPS phone access
   --tunnel-token TOKEN    Run a named Cloudflare Tunnel with the given token
   -h, --help              Show this help
@@ -73,6 +75,7 @@ while [ "$#" -gt 0 ]; do
       HOST_SENSES=1
       shift
       ;;
+    --caffeinate) CAFFEINATE=1; shift ;;
     --tunnel) TUNNEL=1; shift ;;
     --tunnel-token) TUNNEL=1; TUNNEL_TOKEN="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -141,6 +144,13 @@ start_bg() {
 }
 
 echo "Starting GOLEM live services (brain=$ADDR)..."
+export PYTHONUNBUFFERED=1
+
+if [ "$CAFFEINATE" -eq 1 ] && command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -is -w "$$" &
+  PIDS+=("$!")
+  echo "  started caffeinate (preventing idle sleep)"
+fi
 
 start_bg webchat python3 "$ROOT/adapters/golem-webchat.py" \
   --listen "127.0.0.1:${WEB_PORT}" \
@@ -169,16 +179,16 @@ if [ "$RUN_PEER" -eq 1 ]; then
 fi
 
 if [ "$HOST_CAMERA" -eq 1 ]; then
-  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 4 --channel vision:camera
+  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 4
 fi
 if [ "$HOST_SCREEN" -eq 1 ]; then
-  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 6 --channel vision:screen
+  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 6
 fi
 if [ "$HOST_MIC" -eq 1 ]; then
   start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.5 --channel hearing:mic
 fi
 if [ "$HOST_SPEAK" -eq 1 ]; then
-  start_bg speak python3 "$ROOT/adapters/golem-speak.py" --addr "$ADDR"
+  start_bg speak python3 "$ROOT/adapters/golem-speak.py" --addr "$ADDR" --control-file "$CONTROL_FILE"
 fi
 if [ "$HOST_SENSES" -eq 1 ]; then
   start_bg host-senses python3 "$ROOT/adapters/golem-senses.py" --addr "$ADDR"

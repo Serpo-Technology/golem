@@ -90,7 +90,7 @@ python3 adapters/golem-peer.py --addr 127.0.0.1:7788 --source ai-peer --backend 
 python3 adapters/golem-webchat.py --addr 127.0.0.1:7788 --listen 127.0.0.1:8788
 
 # all-in-one launcher: webchat + active AI peer + host senses + phone HTTPS tunnel
-bash adapters/golem-live.sh --tunnel --host-all --backend ollama
+bash adapters/golem-live.sh --caffeinate --tunnel --host-all --backend ollama
 ```
 
 `golem-listen.py` turns stdin (a keyboard, a speech recognizer, a captioner with
@@ -122,10 +122,12 @@ phone access:
   shared `--control-file`.
 - **`golem-live.sh`** builds or finds the host `golem` CLI, verifies `golem-brain`
   reachability, launches `golem-webchat.py`, `golem-peer.py`, optional host
-  camera/mic/speaker/vitals adapters (`--host-all`), and an optional Cloudflare
-  Tunnel (`--tunnel` or `--tunnel-token`). Keep `golem-webchat.py` bound to
-  `127.0.0.1` and share only the random token stored in `~/.golem/webchat.token`
-  (`0600`).
+  camera/mic/speaker/vitals adapters (`--host-all`), optional idle-sleep
+  prevention (`--caffeinate`), and an optional Cloudflare Tunnel (`--tunnel` or
+  `--tunnel-token`). Keep `golem-webchat.py` bound to `127.0.0.1` and share only
+  the random token stored in `~/.golem/webchat.token` (`0600`). Use the **Stop**
+  button or **Voice & Speech** controls in the web UI (or `golem voice off`) to
+  silence GOLEM immediately on both your phone and Mac.
 
 ## Eyes: showing GOLEM a real image
 

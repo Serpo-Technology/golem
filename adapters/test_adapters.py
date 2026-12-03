@@ -27,6 +27,7 @@ def load_module(name, rel_path):
 
 peer_mod = load_module("golem_peer", "golem-peer.py")
 web_mod = load_module("golem_webchat", "golem-webchat.py")
+speak_mod = load_module("golem_speak", "golem-speak.py")
 
 
 def make_tiny_png():
@@ -70,6 +71,7 @@ class MockDaemonServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.req_lock = threading.Lock()
         self.sub_queues = set()
         self.sub_lock = threading.Lock()
+        self.voice_enabled = True
         self.stop_ev = threading.Event()
         super().__init__(("127.0.0.1", 0), _MockDaemonHandler)
 
@@ -142,6 +144,13 @@ class _MockDaemonHandler(socketserver.StreamRequestHandler):
             }
         elif cmd == "tell":
             resp = {"ok": True, "say": "Noted: " + req.get("content", "")}
+        elif cmd == "voice":
+            arg = req.get("arg", "status")
+            if arg == "on":
+                srv.voice_enabled = True
+            elif arg == "off":
+                srv.voice_enabled = False
+            resp = {"ok": True, "voice": {"enabled": srv.voice_enabled}}
         else:
             resp = {"ok": True}
         self.wfile.write((json.dumps(resp) + "\n").encode("utf-8"))
@@ -352,6 +361,20 @@ class WebChatServerTests(unittest.TestCase):
         self.assertTrue(p_res["peer_control"]["paused"])
         self.assertEqual(p_res["peer_control"]["nudge_seq"], 1)
 
+        # /api/voice stop/mute + daemon voice off/on
+        code, _, v_res = self._req("/api/voice", method="POST", obj={"action": "stop", "host_muted": True, "brain_voice": False}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertTrue(v_res["voice"]["stop"])
+        self.assertTrue(v_res["voice"]["host_muted"])
+        self.assertFalse(v_res["voice"]["brain_voice"])
+        self.assertFalse(self.daemon.voice_enabled)
+
+        code, _, v_res2 = self._req("/api/voice", method="POST", obj={"host_muted": False, "brain_voice": True}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertFalse(v_res2["voice"]["host_muted"])
+        self.assertTrue(v_res2["voice"]["brain_voice"])
+        self.assertTrue(self.daemon.voice_enabled)
+
         # SSE /api/stream receives pushed daemon say events
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         sse_req = urllib.request.Request(self.base + "/api/stream", headers={"Cookie": cookie_kv})
@@ -366,6 +389,40 @@ class WebChatServerTests(unittest.TestCase):
                 if "I hear wind outside." in line:
                     break
             self.assertTrue(any("I hear wind outside." in ln for ln in collected))
+
+
+class SpeakAdapterTests(unittest.TestCase):
+    def test_speak_utterance_stops_when_control_increments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = os.path.join(tmp, "ctrl.json")
+            with open(ctrl, "w", encoding="utf-8") as f:
+                json.dump({"host_speak_muted": False, "stop_speak_seq": 0}, f)
+
+            class FakeProc:
+                def __init__(self):
+                    self.terminated = False
+
+                def poll(self):
+                    return 0 if self.terminated else None
+
+                def terminate(self):
+                    self.terminated = True
+
+                def wait(self, timeout=None):
+                    return 0
+
+            proc = FakeProc()
+
+            def bump_stop():
+                time.sleep(0.2)
+                with open(ctrl, "w", encoding="utf-8") as f:
+                    json.dump({"host_speak_muted": False, "stop_speak_seq": 1}, f)
+
+            threading.Thread(target=bump_stop, daemon=True).start()
+            new_seq, stopped = speak_mod.speak_utterance(["say"], "Hello world", control_file=ctrl, last_stop_seq=0, popen_fn=lambda cmd: proc)
+            self.assertTrue(stopped)
+            self.assertTrue(proc.terminated)
+            self.assertEqual(new_seq, 1)
 
 
 if __name__ == "__main__":
