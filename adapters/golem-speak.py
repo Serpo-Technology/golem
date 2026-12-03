@@ -72,9 +72,20 @@ def speak_utterance(tts, text, control_file="", last_stop_seq=0, popen_fn=subpro
     return last_stop_seq, stopped
 
 
-def run(addr, tts, control_file="", max_events=0):
+def should_skip_repeat(last_spoken, text, now, repeat_cooldown):
+    if repeat_cooldown <= 0:
+        return False
+    prev = last_spoken.get(text)
+    if prev is not None and (now - prev) < repeat_cooldown:
+        return True
+    last_spoken[text] = now
+    return False
+
+
+def run(addr, tts, control_file="", max_events=0, repeat_cooldown=45.0):
     host, port = addr.rsplit(":", 1)
     _, last_stop_seq = read_voice_control(control_file)
+    last_spoken = {}
     spoken = 0
     while True:
         try:
@@ -107,6 +118,8 @@ def run(addr, tts, control_file="", max_events=0):
                             last_stop_seq = max(last_stop_seq, cur_seq)
                             if muted:
                                 print("say [muted]:", text, flush=True)
+                            elif should_skip_repeat(last_spoken, text, time.time(), repeat_cooldown):
+                                print("say [dedup]:", text, flush=True)
                             else:
                                 print("say:", text, flush=True)
                                 last_stop_seq, _ = speak_utterance(tts, text, control_file, last_stop_seq)
@@ -126,13 +139,14 @@ def main():
     ap.add_argument("--addr", default="127.0.0.1:7788", help="brain TCP address")
     ap.add_argument("--cmd", default="", help="text-to-speech command; auto-detected when empty")
     ap.add_argument("--control-file", default="", help="shared control JSON path for mute/stop signals")
+    ap.add_argument("--repeat-cooldown", type=float, default=45.0, help="seconds before repeating the identical utterance aloud")
     args = ap.parse_args()
 
     tts = args.cmd.split() if args.cmd else detect_tts()
     if not tts:
         sys.exit("no text-to-speech command found; install one or pass --cmd")
 
-    run(args.addr, tts, control_file=args.control_file)
+    run(args.addr, tts, control_file=args.control_file, repeat_cooldown=args.repeat_cooldown)
 
 
 if __name__ == "__main__":

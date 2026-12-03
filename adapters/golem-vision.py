@@ -163,7 +163,12 @@ def capture_screen_png(out_path):
 def capture_camera_png(out_path, device="0"):
     sysname = platform.system()
     if sysname == "Darwin" and shutil.which("imagesnap"):
-        subprocess.run(["imagesnap", "-q", "-w", "0.3", out_path], check=True)
+        subprocess.run(
+            ["imagesnap", "-q", "-w", "1.0", out_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
         if shutil.which("sips"):
             subprocess.run(["sips", "-Z", "320", out_path],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -181,9 +186,59 @@ def capture_camera_png(out_path, device="0"):
     return False
 
 
-def run_stream(addr, mode, interval, device, lang, once=False):
+def frame_gray_thumb(path):
+    if not shutil.which("ffmpeg"):
+        return b""
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", path,
+             "-vf", "scale=32:24,format=gray", "-f", "rawvideo", "-"],
+            capture_output=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return b""
+
+
+def frame_mean_luma(thumb):
+    if not thumb:
+        return 255.0
+    return sum(thumb) / len(thumb)
+
+
+def frame_mad(a, b):
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def should_send_frame(mode, raw, thumb, last_hash, ref_thumb, last_sent_at, now,
+                      change_threshold=16.0, min_send_interval=30.0, once=False):
+    if mode == "camera" and thumb and frame_mean_luma(thumb) < 8.0:
+        return False, "dark", last_hash
+    cur_hash = hashlib.sha256(raw).hexdigest()
+    if cur_hash == last_hash:
+        return False, "identical", cur_hash
+    if ref_thumb and thumb and change_threshold > 0 and frame_mad(ref_thumb, thumb) < change_threshold:
+        return False, "static", cur_hash
+    if not once and last_sent_at > 0 and min_send_interval > 0 and (now - last_sent_at) < min_send_interval:
+        return False, "cooldown", cur_hash
+    return True, "changed", cur_hash
+
+
+def run_stream(addr, mode, interval, device, lang, once=False,
+               change_threshold=16.0, min_send_interval=30.0):
     last_hash = ""
-    print(f"golem-vision: streaming {mode} every {interval}s -> {addr} (Ctrl-C to stop)")
+    ref_thumb = b""
+    last_sent_at = 0.0
+    print(
+        f"golem-vision: streaming {mode} every {interval}s "
+        f"(change>={change_threshold}, cooldown={min_send_interval}s) -> {addr} (Ctrl-C to stop)",
+        flush=True,
+    )
     with tempfile.TemporaryDirectory(prefix="golem-vis-") as tmp:
         out_path = os.path.join(tmp, "frame.png")
         while True:
@@ -192,9 +247,19 @@ def run_stream(addr, mode, interval, device, lang, once=False):
                 if ok and os.path.exists(out_path):
                     with open(out_path, "rb") as fh:
                         raw = fh.read()
-                    h = hashlib.sha256(raw).hexdigest()
-                    if h != last_hash:
+                    thumb = frame_gray_thumb(out_path)
+                    now = time.time()
+                    send, _, h = should_send_frame(
+                        mode, raw, thumb, last_hash, ref_thumb, last_sent_at, now,
+                        change_threshold=change_threshold,
+                        min_send_interval=min_send_interval,
+                        once=once,
+                    )
+                    if send:
                         last_hash = h
+                        if thumb:
+                            ref_thumb = thumb
+                        last_sent_at = now
                         caption = frontmost_context() if mode == "screen" else ""
                         resp = send_image(addr, out_path, channel=f"vision:{mode}", lang=lang, caption=caption)
                         if resp.get("say"):
@@ -217,10 +282,16 @@ def main():
     ap.add_argument("--ask", default="", help="optional multimodal chat message accompanying image/video")
     ap.add_argument("--fps", type=float, default=0.5, help="keyframe sample rate for video mode")
     ap.add_argument("--max-frames", type=int, default=8, help="max video keyframes to extract")
-    ap.add_argument("--interval", type=float, default=3.0, help="seconds between frames in screen/camera mode")
+    ap.add_argument("--interval", type=float, default=5.0, help="seconds between captures in screen/camera mode")
+    ap.add_argument("--change-threshold", type=float, default=-1.0, help="min mean pixel diff (0-255) to send frame (default: 16 camera, 6 screen)")
+    ap.add_argument("--min-send-interval", type=float, default=30.0, help="minimum seconds between sent frames in screen/camera mode")
     ap.add_argument("--device", default="0", help="camera device index/path")
     ap.add_argument("--once", action="store_true", help="capture and send a single screen/camera frame then exit")
     args = ap.parse_args()
+
+    threshold = args.change_threshold
+    if threshold < 0:
+        threshold = 6.0 if args.mode == "screen" else 16.0
 
     if args.mode == "image":
         if not args.path:
@@ -234,7 +305,10 @@ def main():
                           lang=args.lang, ask=args.ask)
         print(resp.get("say") or json.dumps(resp))
     else:
-        run_stream(args.addr, args.mode, args.interval, args.device, args.lang, once=args.once)
+        run_stream(
+            args.addr, args.mode, args.interval, args.device, args.lang,
+            once=args.once, change_threshold=threshold, min_send_interval=args.min_send_interval,
+        )
 
 
 if __name__ == "__main__":

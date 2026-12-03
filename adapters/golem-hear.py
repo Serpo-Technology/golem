@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 
@@ -90,11 +91,12 @@ def send_audio(addr, wav_bytes, channel="hearing", ask="", lang=""):
     return send_req(addr, req)
 
 
-def run_mic(addr, channel, chunk_sec, threshold, device, lang=""):
+def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_interval=15.0):
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required on PATH for microphone capture")
     sysname = platform.system()
-    print(f"golem-hear: listening on mic ({chunk_sec}s chunks, rms>={threshold}) -> {addr} (Ctrl-C to stop)")
+    last_sent_at = 0.0
+    print(f"golem-hear: listening on mic ({chunk_sec}s chunks, rms>={threshold}, cooldown={min_send_interval}s) -> {addr} (Ctrl-C to stop)", flush=True)
     with tempfile.TemporaryDirectory(prefix="golem-mic-") as tmp:
         wav_path = os.path.join(tmp, "chunk.wav")
         while True:
@@ -111,6 +113,10 @@ def run_mic(addr, channel, chunk_sec, threshold, device, lang=""):
                 rms = wav_rms(wav_path)
                 if rms < threshold:
                     continue
+                now = time.time()
+                if last_sent_at > 0 and min_send_interval > 0 and (now - last_sent_at) < min_send_interval:
+                    continue
+                last_sent_at = now
                 with open(wav_path, "rb") as fh:
                     wav_data = fh.read()
                 resp = send_audio(addr, wav_data, channel=channel, lang=lang)
@@ -130,6 +136,7 @@ def main():
     ap.add_argument("--channel", default="", help="sensory channel (default: hearing or hearing:mic)")
     ap.add_argument("--chunk-sec", type=float, default=2.0, help="mic capture chunk length in seconds")
     ap.add_argument("--threshold", type=float, default=0.015, help="minimum RMS loudness to send mic chunk")
+    ap.add_argument("--min-send-interval", type=float, default=15.0, help="minimum seconds between sent mic chunks")
     ap.add_argument("--device", default="0", help="audio input device index/name")
     ap.add_argument("--ask", default="", help="optional multimodal chat message with --file")
     ap.add_argument("--lang", default="", help="optional language hint")
@@ -141,7 +148,8 @@ def main():
         print(resp.get("say") or json.dumps(resp))
     elif args.mic:
         ch = args.channel or "hearing:mic"
-        run_mic(args.addr, ch, args.chunk_sec, args.threshold, args.device, lang=args.lang)
+        run_mic(args.addr, ch, args.chunk_sec, args.threshold, args.device,
+                lang=args.lang, min_send_interval=args.min_send_interval)
     else:
         ap.error("specify --file <path> or --mic")
 

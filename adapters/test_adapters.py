@@ -28,6 +28,7 @@ def load_module(name, rel_path):
 peer_mod = load_module("golem_peer", "golem-peer.py")
 web_mod = load_module("golem_webchat", "golem-webchat.py")
 speak_mod = load_module("golem_speak", "golem-speak.py")
+vision_mod = load_module("golem_vision", "golem-vision.py")
 
 
 def make_tiny_png():
@@ -423,6 +424,59 @@ class SpeakAdapterTests(unittest.TestCase):
             self.assertTrue(stopped)
             self.assertTrue(proc.terminated)
             self.assertEqual(new_seq, 1)
+
+    def test_repeat_cooldown_skips_identical_utterances(self):
+        hist = {}
+        self.assertFalse(speak_mod.should_skip_repeat(hist, "I see a boulder.", 100.0, 45.0))
+        self.assertTrue(speak_mod.should_skip_repeat(hist, "I see a boulder.", 120.0, 45.0))
+        self.assertFalse(speak_mod.should_skip_repeat(hist, "I see a wolf.", 121.0, 45.0))
+        self.assertFalse(speak_mod.should_skip_repeat(hist, "I see a boulder.", 150.0, 45.0))
+
+
+class VisionGatingTests(unittest.TestCase):
+    def test_static_dark_and_cooldown_gating(self):
+        dark_thumb = bytes([2] * 768)
+        bright_a = bytes([100] * 768)
+        bright_noisy = bytes([104] * 768)
+        bright_changed = bytes([140] * 768)
+
+        send, reason, _ = vision_mod.should_send_frame(
+            "camera", b"raw-dark", dark_thumb, "", b"", 0.0, 10.0,
+            change_threshold=16.0, min_send_interval=30.0,
+        )
+        self.assertFalse(send)
+        self.assertEqual(reason, "dark")
+
+        send, reason, h1 = vision_mod.should_send_frame(
+            "camera", b"raw-a", bright_a, "", b"", 0.0, 10.0,
+            change_threshold=16.0, min_send_interval=30.0,
+        )
+        self.assertTrue(send)
+        self.assertEqual(reason, "changed")
+
+        # Slight sensor noise under MAD threshold is dropped even after cooldown.
+        send, reason, _ = vision_mod.should_send_frame(
+            "camera", b"raw-noisy", bright_noisy, h1, bright_a, 10.0, 60.0,
+            change_threshold=16.0, min_send_interval=30.0,
+        )
+        self.assertFalse(send)
+        self.assertEqual(reason, "static")
+
+        # Large visual change within min_send_interval waits for cooldown.
+        send, reason, _ = vision_mod.should_send_frame(
+            "camera", b"raw-chg", bright_changed, h1, bright_a, 10.0, 20.0,
+            change_threshold=16.0, min_send_interval=30.0,
+        )
+        self.assertFalse(send)
+        self.assertEqual(reason, "cooldown")
+
+        # Large change past cooldown is sent.
+        send, reason, _ = vision_mod.should_send_frame(
+            "camera", b"raw-chg", bright_changed, h1, bright_a, 10.0, 45.0,
+            change_threshold=16.0, min_send_interval=30.0,
+        )
+        self.assertTrue(send)
+        self.assertEqual(reason, "changed")
 
 
 if __name__ == "__main__":

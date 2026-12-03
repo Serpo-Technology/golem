@@ -179,13 +179,13 @@ if [ "$RUN_PEER" -eq 1 ]; then
 fi
 
 if [ "$HOST_CAMERA" -eq 1 ]; then
-  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 4
+  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 6 --change-threshold 16 --min-send-interval 30
 fi
 if [ "$HOST_SCREEN" -eq 1 ]; then
-  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 6
+  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 8 --change-threshold 6 --min-send-interval 30
 fi
 if [ "$HOST_MIC" -eq 1 ]; then
-  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.5 --channel hearing:mic
+  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.5 --min-send-interval 15 --channel hearing:mic
 fi
 if [ "$HOST_SPEAK" -eq 1 ]; then
   start_bg speak python3 "$ROOT/adapters/golem-speak.py" --addr "$ADDR" --control-file "$CONTROL_FILE"
