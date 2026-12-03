@@ -249,7 +249,7 @@ GOLEM features an automated "Sleep" phase on a two-process gate: adenosine says 
 - **Language:** Go (1.25+)
 - **Concurrency:** parallel substrate, serial commitment. Sensory channels, committed execution, and the thought operations all run as `goroutines` off the loop; the `select` loop is the single serial thread that decides and writes memory, the Global Workspace and the action gate at once.
 - **Architecture:** Event-driven, non-blocking, neuro-symbolic.
-- **Dependencies:** Zero-bloat. The daemon links five pure-Go libraries (sqlite via `modernc.org`, `fsnotify`, the `yaegi` interpreter that backs the code runtime, `gonum` for the one matrix factorization behind the learned space, and `golang.org/x/net/html` to strip a fetched page to text); no model weights, no frameworks, no cgo. The Golem Toolkit's window is a separate Go module and the only part that pulls in a webview (Wails with a Svelte frontend).
+- **Dependencies:** Zero-bloat. The daemon links five pure-Go libraries (sqlite via `modernc.org`, `fsnotify`, the `yaegi` interpreter that backs the code runtime, `gonum` for the one matrix factorization behind the learned space, and `golang.org/x/net/html` to strip a fetched page to text); no model weights, no neural frameworks, no cgo. The Golem Toolkit desktop app is a separate native Rust + GPUI workspace under `gtk/`.
 
 ---
 
@@ -272,10 +272,10 @@ internal/
   attention/        normalizer, three-level hierarchical sequence predictor,
                     per-channel calibrator (thalamus and prefrontal cortex:
                     what reaches awareness)
-  senses/           the observation packet and the built-in sensors: files,
-                    file tails, vitals, syslog, web pages, HTTP/JSON API
-                    endpoints, the frontmost app, the synthetic channel, and
-                    the shell contract
+  senses/           the observation packet, typed sense registry, and built-in
+                    sensors: files, file tails, vitals, syslog, web pages,
+                    HTTP/JSON API endpoints, webhook receivers, the frontmost
+                    app, the synthetic channel, and the shell contract
   memory/           moments, words, concepts, thought operations, grammar
                     parameters, sentence constructions, feature attributes,
                     and durable Go AST code nodes as one typed graph in
@@ -285,6 +285,7 @@ internal/
                     concept-frame with composable multi-clause compound
                     frames (conditional, causal, sequential, fallback),
                     English, Turkish, and Latin parsers and realizers,
+                    dynamic TSV language packs (such as teaching/langpacks/es.tsv),
                     hand-rolled morphology, parameters compiled from memory,
                     constructions filled and composed into sentences, and the
                     general unification engine over a declarative grammar
@@ -292,7 +293,8 @@ internal/
   code/             the programming-language faculty: arithmetic operations
                     as bidirectional constructions, comprehending and
                     synthesizing computations, full Go AST + go/types file
-                    and package parsing, and syntax-verified AST splicers
+                    and package parsing (structs, calls, control flow),
+                    import injection, and syntax-verified AST splicers
   runtime/          the bounded code runtime behind a Runner seam: an
                     embedded interpreter over a computation-only slice of
                     the standard library
@@ -308,14 +310,16 @@ internal/
   config/           tuning, the config file, channel trust, and the
                     destructive-pattern denylist with its matchers
   daemon/           the brain loop that owns all mutable state: encoding,
-                    association, sleep, the continuous determination at the
-                    top of the loop, the decision gates, the parallel action
-                    arbiter, the message planner, the workspace and
-                    discourse, the inner loop with its walks and acts, the
-                    drives and the held goal, the feature passes, the code
-                    runtime, the grounded fitness and self-modification, the
-                    audited raw edits, the voice, and the demos (basal
-                    ganglia, ACC, hypothalamus, and the global workspace)
+                    association, sleep, CV vision and DSP hearing transducers,
+                    the continuous determination at the top of the loop, the
+                    decision gates, the parallel action arbiter, the message
+                    planner, multi-hop causal chains, hypothetical reasoning,
+                    the workspace and discourse, the inner loop with its walks
+                    and acts, the drives and the held goal, the feature passes,
+                    the code runtime and test diagnosis, the grounded fitness
+                    and self-modification, the audited raw edits, the voice,
+                    and the demos (basal ganglia, ACC, hypothalamus, and the
+                    global workspace)
 gtk/                the Golem Toolkit: the native Rust + GPUI desktop app (src/)
                     and the Go console CLI (cmd/gtk), both talking to the brain
                     over the same signed wire protocol
@@ -375,7 +379,8 @@ go build -o golem ./cmd/golem
 ./golem teach --mind tidy act consolidate
 ./golem teach --say introspect "my mind was on {thought}"
 ./golem lang list
-./golem lang load /path/to/spanish.tsv
+./golem lang load teaching/langpacks/es.tsv
+./golem code diagnose .
 
 # Write and run a program (only with runtime_enabled set; see Configuration)
 ./golem compute "the sum of 6 and 7"
@@ -441,7 +446,7 @@ The daemon reads `~/.golem/config.json` and writes one full of defaults on first
 
 ## The Golem Toolkit (GTK)
 
-A glass box deserves an instrument to work it. The Golem Toolkit is that instrument: a separate program from the daemon and the terminal that talks to a running brain over its wire protocol. The brain it works usually runs in a container, reached over the signed network transport, so every request the toolkit sends is signed with the architect's key; it also speaks to a brain beside it on the unix socket, unsigned, when pointed at one. It is two faces of one client, and the daemon stays the only process that writes the database. Its own directory is `gtk/`, and it lives in its own Go module so the daemon's dependency tree stays small; the webview stack lives only here. See [gtk/README.md](gtk/README.md) for how to build and connect it.
+A glass box deserves an instrument to work it. The Golem Toolkit is that instrument: a separate program from the daemon and the terminal that talks to a running brain over its wire protocol. The brain it works usually runs in a container, reached over the signed network transport, so every request the toolkit sends is signed with the architect's key; it also speaks to a brain beside it on the unix socket, unsigned, when pointed at one. It is two faces of one client, and the daemon stays the only process that writes the database. Its own directory is `gtk/`: the Go console CLI lives in `gtk/cmd/gtk` and the native Rust + GPUI desktop app lives in `gtk/src/`, keeping the core daemon's dependency tree small. See [gtk/README.md](gtk/README.md) for how to build and connect it.
 
 - **`gtk`, the console.** A CLI that reads the live graph (`status`, `search`, `concepts`, `cognition`, `audit`, `dump`), authors through grounding (`observe`, `teach`), and performs audited raw surgery (`edit`, `reweight`, `delete`, `mark`).
 - **The window.** A native Rust + GPUI desktop app with Light, Dark, and System theme support whose sections share one signed connection to the brain: multimodal Chat (text, images, video keyframes + audio, camera/screen/microphone capture, and GOLEM's spontaneous curiosity questions), Senses (live registered-sense telemetry plus visual and auditory perception), Memory (cue search, concepts catalog, and native GPU-rendered memory graph), Mind & Activity (limbic chemistry, cognition health, decision trail, and live event stream), and organized Settings (Appearance, Connection & Keys, Peers & Trust, Brain & Languages, and Advanced Tuning).
@@ -457,10 +462,10 @@ Two disciplines keep it honest:
 
 - **Execution is a modeled pipeline, not a shell.** Substitution, subshells, chaining, globbing, escapes, and descriptor redirects are refused by design; a job that needs them lives in a script the allowlist names. Pipeline success is every-stage-zero, stricter than a shell's last-stage-wins, so a head that exits nonzero when its reader stops early reads as a failed run.
 - **Effector exclusion is a string-equality heuristic.** Two paths naming one file differently can slip past it, and two unrelated commands sharing an argument word serialize when they could overlap. It errs conservative, but it is a heuristic.
-- **Comprehension reads canonical clauses and structured procedures, while arbitrary open prose remains partial:** A told transitive or intransitive clause parses into a proposition over a relation and its roles, and multi-clause conditional, causal, sequential, and fallback procedures (`if`/`when`/`unless`/`because`, `first ... then ...`, `otherwise`) parse and realize across English, Turkish, and Latin into durable graph subgraphs. Richer noun phrases, ditransitives, obliques, and unconstrained prose still fall through to a partial meaning. Role binding favors an animate agent by a learned fit, so it leans on word order alone on the first tellings, and the lemmatizer that keys a relation across its inflections is regular-only.
+- **Comprehension reads canonical clauses and structured procedures, while arbitrary open prose remains partial:** Told propositions, multi-clause procedures (`if`/`when`/`unless`/`because`, `first ... then ...`, `otherwise`), multi-hop `"why"` causal chains, and hypothetical `"what if"` queries parse and realize from memory-resident `KindConstruction` graphs across English, Turkish, Latin, and loaded packs such as Spanish (`teaching/langpacks/es.tsv`). Richer noun phrases, ditransitives, obliques, and unconstrained prose still fall through to a partial meaning. Role binding favors an animate agent by a learned fit, so it leans on word order alone on the first tellings, and the lemmatizer that keys a relation across its inflections relies on memory rules plus regular stems.
 - **Analogy completes a proportion without abstracting a schema:** A proportion a:b::c:? is answered three ways: the named relation applied to the fourth term, an offset the pair shares in the learned space, or a frame mapped onto another by binding algebra. The last two are proposals the graph has no fact to check them against, so they stay hedged and are never spoken firm. What is still not drawn is the generalization above them, seeing many separate chasings as one shape and keeping that shape as something GOLEM can hold, name, and reason with.
 - **The bidirectional engine speaks only the relational answers:** Definitions, succession, and counts still go through the procedural realizer or the construction composer.
-- **Code comprehension and AST patching are built, while autonomous multi-file patch synthesis remains open:** The code faculty synthesizes arithmetic functions, conditionals, recursion, and list folds/transforms from examples, definitions, or stated properties, and parses real Go files and packages via `go/parser` + `go/types` into durable `KindCodeNode` graphs (signatures, callees, and control flow). Syntax-verified AST splicing (`InsertGuardClause`, `ReplaceReturnExpr`, `ReplaceFuncBody`) can build, test, fitness-gate, and stage candidate binaries via `proposeLogicPatch`. Autonomous end-to-end diagnosis and multi-file patch synthesis across the whole codebase remains open.
+- **Code comprehension, diagnosis, and AST patching are built, while autonomous multi-file edits remain open:** The code faculty synthesizes `int`, `[]int`, `string`, `(T, error)` guarded helpers, and struct predicates/methods from examples with automatic import injection (`code.EnsureImports`), parses real Go files and packages into durable `KindCodeNode` graphs (structs, signatures, callees, control flow), and runs `go test -json` via `golem code diagnose` to trace failures back to suspect AST functions. Syntax-verified single-file AST patches (`InsertGuardClause`, `ReplaceReturnExpr`, `ReplaceFuncBody`, `synth`) build, test, fitness-gate, and stage candidate binaries via `proposeLogicPatch`, while autonomous multi-file refactoring across several packages remains open.
 - **Self-modification never deploys itself:** Both numeric constant retuning and AST-located logic patches build and test on an isolated copy and stage a candidate binary; the live binary swap always stays the architect's by design.
 - **Resemblance is grounded through lived experience and usage:** Two things resemble each other by shared tokens, channel, felt chemistry, shared neighborhood, or nearness in the learned LSA/usage space; a true synonym that never kept the same company nor shared a surface attribute still needs a naming bond or a lived bridge.
 - **Consolidated semantic replay protects established grounding across sleep:** Consolidated sleep (`SleepConsolidated`) refreshes conscious sensory prototypes, concept-to-prototype groundings, live proposition anchors, epistemic kinds, and graph-stored procedures while letting transient episodes decay normally. `teaching/rehearse-spine.sh` remains available as an optional flat replay pass for older or un-replayed brains.
@@ -474,7 +479,7 @@ Two disciplines keep it honest:
 
 A few things the current build does not do, kept honest.
 
-- **Autonomous diagnosis-to-patch synthesis across multiple files:** Go AST comprehension into `KindCodeNode` graphs and verified single-file AST logic patching are built; autonomous diagnosis and synthesis of multi-file architectural edits remains open.
+- **Autonomous multi-file refactoring across packages:** Single-file AST diagnosis (`golem code diagnose`) and verified body synthesis (`golem code patch synth`) are built; autonomous coordination of cross-package architectural refactors remains open.
 - **Abstracting a relational schema:** Proportions complete across three modes; lifting the abstract relational shape behind a run of instances into a reusable graph object remains open.
 - **Wider localist grammar and base-brain coverage:** Expanding the declarative unification grammar, induced argument constructions, VSA/HRR binding, and broader Latin and open-domain teaching coverage.
 - **A wider neurochemical palette:** Dopamine, noradrenaline, serotonin, adenosine, and oxytocin run reward, salience, calm, sleep need, and trust. A transmitter earns a place only by bending a behavior nothing already covers: a cortisol-like stress signal read from CPU, memory, and heat that sheds non-essential sensing to protect the core loop is the next candidate when GOLEM runs ambient under load. Acetylcholine overlaps what dopamine and the attention gate already do and stays out until that coarseness bites.

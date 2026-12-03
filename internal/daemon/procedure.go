@@ -606,3 +606,151 @@ func scoreProcedureMatch(proc StoredProcedure, qToks []string) int {
 	}
 	return hits
 }
+
+func (d *Daemon) tokenOverlapScore(lang string, queryToks, targetToks []string) int {
+	if len(queryToks) == 0 || len(targetToks) == 0 {
+		return 0
+	}
+	lang = normalizeTongue(lang)
+	tSet := make(map[string]bool, len(targetToks)*2)
+	for _, t := range targetToks {
+		tSet[t] = true
+		if d.gram != nil {
+			for _, cand := range d.gram.StemCandidates(lang, t) {
+				tSet[cand] = true
+			}
+		}
+	}
+	hits := 0
+	for _, q := range queryToks {
+		matched := tSet[q]
+		if !matched && d.gram != nil {
+			for _, cand := range d.gram.StemCandidates(lang, q) {
+				if tSet[cand] {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			hits++
+		}
+	}
+	if hits == 0 {
+		return 0
+	}
+	if len(queryToks) <= 2 && hits < len(queryToks) {
+		return 0
+	}
+	if hits*2 < len(queryToks) || hits*2 < len(targetToks) {
+		return 0
+	}
+	return hits
+}
+
+// planWhyProcedure answers "why ..." queries over stored causal and effect
+// procedures in memory, chaining up to three causal links when one procedure's
+// cause matches another procedure's outcome steps.
+func (d *Daemon) planWhyProcedure(frame grammar.Frame, raw string) (string, bool) {
+	low := strings.ToLower(strings.TrimSpace(strings.TrimRight(raw, ".!? ")))
+	query := ""
+	for _, pre := range []string{"why did ", "why does ", "why do ", "why was ", "why is ", "why ", "neden ", "niçin ", "cur ", "por qué "} {
+		if strings.HasPrefix(low, pre) {
+			query = strings.TrimSpace(low[len(pre):])
+			break
+		}
+	}
+	if query == "" {
+		return "", false
+	}
+	all := d.RecallProcedures("")
+	if len(all) == 0 {
+		return "", false
+	}
+	findCauseFor := func(q string, seen map[uint64]bool) (StoredProcedure, bool) {
+		qToks := procedureQueryTokens(q)
+		if len(qToks) == 0 {
+			return StoredProcedure{}, false
+		}
+		var best StoredProcedure
+		bestScore := 0
+		for _, proc := range all {
+			if proc.Cause == "" || seen[proc.RootID] {
+				continue
+			}
+			target := strings.Join(proc.Steps, " ")
+			if target == "" {
+				target = proc.Raw
+			}
+			sc := d.tokenOverlapScore(frame.Lang, qToks, procedureQueryTokens(target))
+			if sc > bestScore || (sc == bestScore && sc > 0 && proc.RootID > best.RootID) {
+				best = proc
+				bestScore = sc
+			}
+		}
+		return best, bestScore > 0
+	}
+
+	seen := map[uint64]bool{}
+	var reasons []string
+	curQuery := query
+	for hop := 0; hop < 3; hop++ {
+		proc, ok := findCauseFor(curQuery, seen)
+		if !ok {
+			break
+		}
+		seen[proc.RootID] = true
+		reasons = append(reasons, proc.Cause)
+		curQuery = proc.Cause
+	}
+	if len(reasons) == 0 {
+		return "", false
+	}
+	return d.realizeWhyChain(normalizeTongue(frame.Lang), reasons), true
+}
+
+// planWhatIfConditional answers hypothetical "what if ..." queries by matching
+// stored conditional ("if ..." / "unless ...") and effect rules without mutating
+// long-term facts.
+func (d *Daemon) planWhatIfConditional(lang, clause string) (string, bool) {
+	qToks := procedureQueryTokens(clause)
+	if len(qToks) == 0 {
+		return "", false
+	}
+	all := d.RecallProcedures("")
+	var best StoredProcedure
+	bestScore := 0
+	bestCond := ""
+	for _, proc := range all {
+		cond := proc.Condition
+		if cond == "" && proc.Effect {
+			cond = proc.Cause
+		}
+		if cond == "" || len(proc.Steps) == 0 {
+			continue
+		}
+		sc := d.tokenOverlapScore(lang, qToks, procedureQueryTokens(cond))
+		if sc > bestScore || (sc == bestScore && sc > 0 && proc.RootID > best.RootID) {
+			best = proc
+			bestScore = sc
+			bestCond = cond
+		}
+	}
+	if bestScore == 0 {
+		return "", false
+	}
+	lang = normalizeTongue(lang)
+	thenWord := d.gram.Word(lang, "then")
+	if thenWord == "" {
+		thenWord = "then"
+	}
+	otherwiseWord := d.gram.Word(lang, "otherwise")
+	if otherwiseWord == "" {
+		otherwiseWord = "otherwise"
+	}
+	outcome := strings.Join(best.Steps, " "+thenWord+" ")
+	if best.Fallback != "" {
+		outcome += ", " + otherwiseWord + " " + best.Fallback
+	}
+	return d.realizeWhatIf(lang, bestCond, outcome, best.Unless), true
+}

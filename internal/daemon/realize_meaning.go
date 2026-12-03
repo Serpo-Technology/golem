@@ -700,3 +700,112 @@ func (d *Daemon) realizeRegionNone(lang, posKey string) string {
 	}
 	return "I do not see anything " + pos + "."
 }
+
+func trimSentencePunct(s string) string {
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), ".!?"))
+}
+
+// realizeWhyReason voices a single causal explanation through the memory-resident
+// why_reason construction with calibrated fallback.
+func (d *Daemon) realizeWhyReason(lang, reason string) string {
+	lang = normalizeTongue(lang)
+	clean := trimSentencePunct(reason)
+	if clean == "" {
+		return ""
+	}
+	if line, ok := d.construct(lang, "why_reason", map[string]string{"reason": lowerFirst(clean)}); ok {
+		return line
+	}
+	because := d.gram.Word(lang, "because")
+	if because == "" {
+		return upperFirst(clean) + "."
+	}
+	return upperFirst(because) + " " + lowerFirst(clean) + "."
+}
+
+// realizeWhyChain voices a 1..N hop causal chain through memory-resident
+// why_reason / why_chain constructions.
+func (d *Daemon) realizeWhyChain(lang string, reasons []string) string {
+	lang = normalizeTongue(lang)
+	cleaned := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		if c := trimSentencePunct(r); c != "" {
+			cleaned = append(cleaned, lowerFirst(c))
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return d.realizeWhyReason(lang, cleaned[0])
+	}
+	because := d.gram.Word(lang, "because")
+	if because == "" {
+		because = "because"
+	}
+	second := strings.Join(cleaned[1:], ", "+because+" ")
+	if line, ok := d.construct(lang, "why_chain", map[string]string{
+		"first": cleaned[0], "second": second,
+	}); ok {
+		return line
+	}
+	return d.realizeWhyReason(lang, cleaned[0]+", "+because+" "+second)
+}
+
+// realizeWhatIf voices a conditional or hypothetical consequence through
+// memory-resident what_if_then / what_if_unless constructions.
+func (d *Daemon) realizeWhatIf(lang, cond, outcome string, unless bool) string {
+	lang = normalizeTongue(lang)
+	c := lowerFirst(trimSentencePunct(cond))
+	o := lowerFirst(trimSentencePunct(outcome))
+	if c == "" || o == "" {
+		return ""
+	}
+	intent := "what_if_then"
+	if unless {
+		intent = "what_if_unless"
+	}
+	if line, ok := d.construct(lang, intent, map[string]string{"cond": c, "outcome": o}); ok {
+		return line
+	}
+	if unless {
+		return "Unless " + c + ", " + o + "."
+	}
+	return "If " + c + ", then " + o + "."
+}
+
+// realizeWhatIfUnknown admits ignorance cleanly when no stored rule or verbal
+// consequence covers a hypothetical condition.
+func (d *Daemon) realizeWhatIfUnknown(lang, cond string) string {
+	lang = normalizeTongue(lang)
+	c := lowerFirst(trimSentencePunct(cond))
+	if line, ok := d.construct(lang, "what_if_unknown", map[string]string{"cond": c}); ok {
+		return line
+	}
+	return "I do not know what happens if " + c + " yet."
+}
+
+// realizeReasonedElaboration voices a single deduced elaboration clause via
+// reasoned_elab.
+func (d *Daemon) realizeReasonedElaboration(lang, clause string) (string, bool) {
+	lang = normalizeTongue(lang)
+	if line, ok := d.construct(lang, "reasoned_elab", map[string]string{"clause": lowerFirst(clause)}); ok {
+		return line, true
+	}
+	if lang == "en" {
+		return "I have reasoned that " + lowerFirst(clause), true
+	}
+	return "", false
+}
+
+// realizeWorkedOut voices a summary of derived facts via worked_out.
+func (d *Daemon) realizeWorkedOut(lang, clauses string) (string, bool) {
+	lang = normalizeTongue(lang)
+	if line, ok := d.construct(lang, "worked_out", map[string]string{"clauses": clauses}); ok {
+		return line, true
+	}
+	if lang == "en" {
+		return "I have worked out that " + clauses, true
+	}
+	return "", false
+}

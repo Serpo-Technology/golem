@@ -598,32 +598,34 @@ func (d *Daemon) derivedFocusFacts(agent uint64) []focusFact {
 // does not guess at them again. English-first; other tongues fall through to the seen and hedged tiers
 // until their reasoning lead is chosen. Returns false when nothing has been reasoned about the focus.
 func (d *Daemon) reasonedElaboration(frame grammar.Frame, focus *memory.Fragment, observed map[string]bool) (string, bool) {
-	if frame.Lang != "en" {
-		return "", false
-	}
+	lang := normalizeTongue(frame.Lang)
 	facts := d.derivedFocusFacts(focus.ID)
 	if len(facts) == 0 {
 		return "", false
 	}
 	// One clause only, like the hedged tier: the reasoning lead governs a single conclusion cleanly,
 	// where a second clause would trail after it reading as an unlabeled firm fact.
-	line, ok := d.renderFactsCapped(frame.Lang, d.conceptName(focus.ID, focus.Content, frame.Lang),
+	line, ok := d.renderFactsCapped(lang, d.conceptName(focus.ID, focus.Content, lang),
 		facts, true, true, 1)
+	if !ok {
+		return "", false
+	}
+	out, ok := d.realizeReasonedElaboration(lang, line)
 	if !ok {
 		return "", false
 	}
 	for _, f := range facts {
 		observed[f.rel] = true // spoken as reasoned now, so the hedge below does not re-guess it
 	}
-	return "I have reasoned that " + lowerFirst(line), true
+	return out, true
 }
 
 // derivedSummaryLine is the census clause for what GOLEM has worked out: the re-verified derived facts
 // grouped by their agent and spoken as named clauses ("the lion outranks the wolf"), so "what do you
-// know" shows the knowledge grown by reasoning, distinct from what was told. English-first; empty when
-// nothing has been derived or the tongue is not yet phrased.
+// know" shows the knowledge grown by reasoning, distinct from what was told.
 func (d *Daemon) derivedSummaryLine(lang string) string {
-	if lang != "en" {
+	lang = normalizeTongue(lang)
+	if _, ok := d.realizeWorkedOut(lang, "it"); !ok {
 		return ""
 	}
 	facts, err := d.store.DerivedFacts()
@@ -671,7 +673,16 @@ func (d *Daemon) derivedSummaryLine(lang string) string {
 	if len(clauses) == 0 {
 		return ""
 	}
-	return "I have worked out that " + grammar.JoinAnd(clauses)
+	joined := grammar.JoinAnd(clauses)
+	if lang != "en" {
+		if coord := d.gram.Word(lang, "coord"); coord != "" && len(clauses) > 1 {
+			joined = strings.Join(clauses[:len(clauses)-1], ", ") + " " + coord + " " + clauses[len(clauses)-1]
+		}
+	}
+	if out, ok := d.realizeWorkedOut(lang, joined); ok {
+		return out
+	}
+	return ""
 }
 
 // reasonedSureLine answers "how sure are you" for a sound deduction: certain, and reasoned. A composed

@@ -622,6 +622,16 @@ func main() {
 			}
 			resp := call(home, wire.Request{Cmd: "code", Arg: "callers", Query: args[2]})
 			fmt.Println(resp.Say)
+		case "diagnose":
+			if len(args) > 3 {
+				fail(fmt.Errorf("usage: golem code diagnose [rel-pkg]"))
+			}
+			pkg := "."
+			if len(args) == 3 {
+				pkg = args[2]
+			}
+			resp := call(home, wire.Request{Cmd: "code", Arg: "diagnose", Query: pkg})
+			fmt.Println(resp.Say)
 		case "patch":
 			if len(args) < 6 {
 				fail(fmt.Errorf("usage: golem code patch <guard|return|body|synth> <file> <func> <arg1> [arg2]"))
@@ -644,7 +654,7 @@ func main() {
 			resp := call(home, req)
 			fmt.Println(resp.Say)
 		default:
-			fail(fmt.Errorf("usage: golem code [list [pkg] | index <rel-path> | inspect <func> | callers <func> | patch <guard|return|body|synth> <file> <func> ...]"))
+			fail(fmt.Errorf("usage: golem code [list [pkg] | index <rel-path> | inspect <func> | callers <func> | diagnose [rel-pkg] | patch <guard|return|body|synth> <file> <func> ...]"))
 		}
 
 	case "propose":

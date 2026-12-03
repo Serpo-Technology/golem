@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -360,15 +364,21 @@ func (d *Daemon) FindGoCallers(target string) []string {
 
 // SynthesizeFuncBody inspects a target Go function's real AST signature and
 // assembles a verified Go function body from input=output examples using the
-// code synthesis engine (expressions, conditionals, folds, and list transforms).
-// Supported signatures: func(x int) int, func(xs []int) int, func(xs []int) []int.
+// code synthesis engine.
 func (d *Daemon) SynthesizeFuncBody(src, funcName, receiver, examplesSpec string) (string, error) {
+	body, _, err := d.SynthesizeFuncBodyWithImports(src, funcName, receiver, examplesSpec)
+	return body, err
+}
+
+// SynthesizeFuncBodyWithImports synthesizes a grounded Go function body and
+// returns any additional standard-library imports referenced by that body.
+func (d *Daemon) SynthesizeFuncBodyWithImports(src, funcName, receiver, examplesSpec string) (string, []string, error) {
 	if !d.cfg.RuntimeEnabled {
-		return "", fmt.Errorf("code synthesis needs runtime_enabled")
+		return "", nil, fmt.Errorf("code synthesis needs runtime_enabled")
 	}
 	sums, err := code.ParseGoAST("source.go", src)
 	if err != nil {
-		return "", fmt.Errorf("source did not parse: %w", err)
+		return "", nil, fmt.Errorf("source did not parse: %w", err)
 	}
 	var target *code.FunctionSummary
 	for i := range sums {
@@ -378,60 +388,601 @@ func (d *Daemon) SynthesizeFuncBody(src, funcName, receiver, examplesSpec string
 		}
 	}
 	if target == nil {
-		return "", fmt.Errorf("function %s not found in source", funcName)
+		return "", nil, fmt.Errorf("function %s not found in source", funcName)
 	}
-	if len(target.Params) != 1 || len(target.Results) != 1 {
-		return "", fmt.Errorf("synthesis expects a unary function returning one value, got %s", target.Signature)
+
+	var paramName, paramType string
+	switch {
+	case len(target.Params) == 1:
+		var ok bool
+		paramName, paramType, ok = splitTypedParam(target.Params[0])
+		if !ok {
+			return "", nil, fmt.Errorf("target parameter %q needs a name and type", target.Params[0])
+		}
+	case len(target.Params) == 0 && target.Receiver != "":
+		paramName = code.ParseReceiverIdent(src, funcName, receiver)
+		if paramName == "" {
+			return "", nil, fmt.Errorf("receiver parameter on %s needs a name", target.Signature)
+		}
+		paramType = target.Receiver
+	default:
+		return "", nil, fmt.Errorf("synthesis expects a unary function or zero-arg method, got %s", target.Signature)
 	}
-	paramName, paramType, ok := splitTypedParam(target.Params[0])
-	if !ok {
-		return "", fmt.Errorf("target parameter %q needs a name and type", target.Params[0])
+
+	if len(target.Results) < 1 || len(target.Results) > 2 {
+		return "", nil, fmt.Errorf("synthesis expects one or (T, error) return value, got %s", target.Signature)
 	}
-	retType := strings.TrimSpace(target.Results[0])
-	if fields := strings.Fields(retType); len(fields) == 2 {
-		retType = fields[1]
+	retType := bareResultType(target.Results[0])
+	returnsErr := len(target.Results) == 2 && bareResultType(target.Results[1]) == "error"
+	if len(target.Results) == 2 && !returnsErr {
+		return "", nil, fmt.Errorf("unsupported multi-return signature %s for example synthesis", target.Signature)
+	}
+
+	if returnsErr {
+		return d.synthesizeErrorFuncBody(paramName, paramType, retType, examplesSpec)
 	}
 
 	switch {
 	case paramType == "int" && retType == "int":
 		ins, outs, err := parseIntPairs(examplesSpec)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if body, ok := d.code.SynthesizeExpr(paramName, ins, outs, d.evalCode); ok {
 			if rendered, ok := code.RenderComputationBody(d.code, body); ok {
-				return rendered, nil
+				return rendered, nil, nil
 			}
 		}
 		if body, ok := d.code.SynthesizeConditional(paramName, ins, outs, d.evalCode); ok {
 			if rendered, ok := code.RenderComputationBody(d.code, body); ok {
-				return rendered, nil
+				return rendered, nil, nil
 			}
 		}
-		return "", fmt.Errorf("no grounded int->int body fit the provided examples")
+		return "", nil, fmt.Errorf("no grounded int->int body fit the provided examples")
 
 	case paramType == "[]int" && retType == "int":
 		lists, outs, err := parseListIntPairs(examplesSpec)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if body, ok := d.code.SynthesizeFold(paramName, lists, outs, d.evalCode); ok {
-			return body, nil
+			return body, nil, nil
 		}
-		return "", fmt.Errorf("no grounded []int->int fold fit the provided examples")
+		return "", nil, fmt.Errorf("no grounded []int->int fold fit the provided examples")
 
 	case paramType == "[]int" && retType == "[]int":
 		inLists, outLists, err := parseListListPairs(examplesSpec)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if body, ok := d.code.SynthesizeListReturn(paramName, inLists, outLists, d.evalCode); ok {
-			return body, nil
+			return body, nil, nil
 		}
-		return "", fmt.Errorf("no grounded []int->[]int transform fit the provided examples")
+		return "", nil, fmt.Errorf("no grounded []int->[]int transform fit the provided examples")
+
+	case paramType == "string":
+		return d.synthesizeStringFuncBody(paramName, retType, examplesSpec)
 
 	default:
-		return "", fmt.Errorf("unsupported signature %s for example synthesis", target.Signature)
+		structs, serr := code.ParseStructsAST(src)
+		if serr == nil {
+			baseStruct := strings.TrimPrefix(strings.TrimSpace(paramType), "*")
+			if fields, ok := structs[baseStruct]; ok {
+				return d.synthesizeStructFuncBody(paramName, paramType, baseStruct, fields, retType, examplesSpec)
+			}
+		}
+		return "", nil, fmt.Errorf("unsupported signature %s for example synthesis", target.Signature)
+	}
+}
+
+func bareResultType(spec string) string {
+	t := strings.TrimSpace(spec)
+	if fields := strings.Fields(t); len(fields) >= 2 {
+		return strings.Join(fields[1:], " ")
+	}
+	return t
+}
+
+func unquoteExampleToken(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+	}
+	return s
+}
+
+func parseStringPairsRaw(spec string) ([][2]string, error) {
+	items := splitExampleItems(spec)
+	if len(items) < 2 {
+		return nil, fmt.Errorf("need at least 2 input=output examples")
+	}
+	pairs := make([][2]string, 0, len(items))
+	for _, item := range items {
+		a, b, ok := strings.Cut(item, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid example %q (expected in=out)", item)
+		}
+		pairs = append(pairs, [2]string{unquoteExampleToken(a), unquoteExampleToken(b)})
+	}
+	return pairs, nil
+}
+
+func isErrorOutputSpec(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "err" || low == "error" || strings.HasPrefix(low, "err:")
+}
+
+func bodyImports(body string) []string {
+	var imports []string
+	if strings.Contains(body, "errors.") {
+		imports = append(imports, "errors")
+	}
+	if strings.Contains(body, "strings.") {
+		imports = append(imports, "strings")
+	}
+	return imports
+}
+
+func (d *Daemon) evalFirstBodyCandidate(decls, paramName, paramType, retExprType string, bodies []string, caseBlock string) (string, bool) {
+	const batchSize = 30
+	for start := 0; start < len(bodies); start += batchSize {
+		end := start + batchSize
+		if end > len(bodies) {
+			end = len(bodies)
+		}
+		batch := bodies[start:end]
+		needErrors, needStrings := false, false
+		for _, b := range batch {
+			if strings.Contains(b, "errors.") {
+				needErrors = true
+			}
+			if strings.Contains(b, "strings.") {
+				needStrings = true
+			}
+		}
+		var sb strings.Builder
+		sb.WriteString("package main\n\nimport (\n\t\"fmt\"\n")
+		if needErrors {
+			sb.WriteString("\t\"errors\"\n")
+		}
+		if needStrings {
+			sb.WriteString("\t\"strings\"\n")
+		}
+		sb.WriteString(")\n\n")
+		if decls != "" {
+			sb.WriteString(decls)
+			sb.WriteString("\n\n")
+		}
+		for i, b := range batch {
+			fmt.Fprintf(&sb, "func _cand%d(%s %s) %s {\n\t%s\n}\n", i, paramName, paramType, retExprType, strings.ReplaceAll(b, "\n", "\n\t"))
+		}
+		sb.WriteString("func main() {\n")
+		if needErrors {
+			sb.WriteString("\t_ = errors.New\n")
+		}
+		if needStrings {
+			sb.WriteString("\t_ = strings.TrimSpace\n")
+		}
+		for i := range batch {
+			fmt.Fprintf(&sb, "\tif func() bool {\n\t\tfn := _cand%d\n\t\t_ = fn\n\t\t%s\n\t\treturn true\n\t}() {\n\t\tfmt.Println(%d)\n\t\treturn\n\t}\n", i, caseBlock, i)
+		}
+		sb.WriteString("}\n")
+		out, ok := d.evalCode(sb.String())
+		if !ok {
+			continue
+		}
+		out = strings.TrimSpace(out)
+		if idx, err := strconv.Atoi(out); err == nil && idx >= 0 && idx < len(batch) {
+			return batch[idx], true
+		}
+	}
+	return "", false
+}
+
+func stringTransformCandidates(paramName string, pairs [][2]string) []string {
+	cands := []string{
+		"return " + paramName,
+		fmt.Sprintf("return strings.TrimSpace(%s)", paramName),
+		fmt.Sprintf("return strings.ToLower(%s)", paramName),
+		fmt.Sprintf("return strings.ToUpper(%s)", paramName),
+		fmt.Sprintf("return strings.ToLower(strings.TrimSpace(%s))", paramName),
+		fmt.Sprintf("return strings.ToUpper(strings.TrimSpace(%s))", paramName),
+		fmt.Sprintf("return strings.Join(strings.Fields(%s), \" \")", paramName),
+		fmt.Sprintf("return strings.ReplaceAll(%s, \" \", \"_\")", paramName),
+		fmt.Sprintf("return strings.ReplaceAll(%s, \" \", \"-\")", paramName),
+		fmt.Sprintf("return strings.ReplaceAll(%s, \" \", \"\")", paramName),
+		fmt.Sprintf("return strings.TrimPrefix(%s, \"/\")", paramName),
+		fmt.Sprintf("return strings.TrimSuffix(%s, \"/\")", paramName),
+	}
+	if len(pairs) > 0 {
+		in0, out0 := pairs[0][0], pairs[0][1]
+		if len(out0) > len(in0) && strings.HasSuffix(out0, in0) {
+			pre := out0[:len(out0)-len(in0)]
+			cands = append(cands, fmt.Sprintf("return %q + %s", pre, paramName))
+		}
+		if len(out0) > len(in0) && strings.HasPrefix(out0, in0) {
+			suf := out0[len(in0):]
+			cands = append(cands, fmt.Sprintf("return %s + %q", paramName, suf))
+		}
+		trimmed := strings.TrimSpace(in0)
+		if trimmed != "" && len(out0) > len(trimmed) && strings.HasSuffix(out0, trimmed) {
+			pre := out0[:len(out0)-len(trimmed)]
+			cands = append(cands, fmt.Sprintf("return %q + strings.TrimSpace(%s)", pre, paramName))
+		}
+	}
+	return cands
+}
+
+func (d *Daemon) synthesizeStringFuncBody(paramName, retType, examplesSpec string) (string, []string, error) {
+	pairs, err := parseStringPairsRaw(examplesSpec)
+	if err != nil {
+		return "", nil, err
+	}
+	switch retType {
+	case "string":
+		var cases strings.Builder
+		for _, p := range pairs {
+			fmt.Fprintf(&cases, "if fn(%q) != %q { return false }\n\t\t", p[0], p[1])
+		}
+		if body, ok := d.evalFirstBodyCandidate("", paramName, "string", "string", stringTransformCandidates(paramName, pairs), cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded string->string body fit the provided examples")
+
+	case "bool":
+		var cases strings.Builder
+		var posInputs []string
+		for _, p := range pairs {
+			b, err := strconv.ParseBool(strings.TrimSpace(p[1]))
+			if err != nil {
+				return "", nil, fmt.Errorf("example output %q is not a bool", p[1])
+			}
+			if b {
+				posInputs = append(posInputs, p[0])
+			}
+			fmt.Fprintf(&cases, "if fn(%q) != %t { return false }\n\t\t", p[0], b)
+		}
+		cands := []string{
+			fmt.Sprintf("return len(%s) == 0", paramName),
+			fmt.Sprintf("return len(%s) > 0", paramName),
+			fmt.Sprintf("return strings.TrimSpace(%s) == \"\"", paramName),
+			fmt.Sprintf("return strings.TrimSpace(%s) != \"\"", paramName),
+		}
+		for _, tok := range []string{"@", " ", "/", "_", "-", ".go", "http://", "https://"} {
+			cands = append(cands,
+				fmt.Sprintf("return strings.Contains(%s, %q)", paramName, tok),
+				fmt.Sprintf("return strings.HasPrefix(%s, %q)", paramName, tok),
+				fmt.Sprintf("return strings.HasSuffix(%s, %q)", paramName, tok),
+			)
+		}
+		if len(posInputs) > 0 && len(posInputs[0]) >= 2 {
+			first := posInputs[0]
+			for l := 1; l <= len(first) && l <= 8; l++ {
+				pre := first[:l]
+				suf := first[len(first)-l:]
+				cands = append(cands,
+					fmt.Sprintf("return strings.HasPrefix(%s, %q)", paramName, pre),
+					fmt.Sprintf("return strings.HasSuffix(%s, %q)", paramName, suf),
+					fmt.Sprintf("return strings.Contains(%s, %q)", paramName, pre),
+				)
+			}
+		}
+		if body, ok := d.evalFirstBodyCandidate("", paramName, "string", "bool", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded string->bool predicate fit the provided examples")
+
+	case "int":
+		var cases strings.Builder
+		for _, p := range pairs {
+			n, err := strconv.Atoi(strings.TrimSpace(p[1]))
+			if err != nil {
+				return "", nil, fmt.Errorf("example output %q is not an int", p[1])
+			}
+			fmt.Fprintf(&cases, "if fn(%q) != %d { return false }\n\t\t", p[0], n)
+		}
+		cands := []string{
+			fmt.Sprintf("return len(%s)", paramName),
+			fmt.Sprintf("return len(strings.TrimSpace(%s))", paramName),
+			fmt.Sprintf("return len(strings.Fields(%s))", paramName),
+			fmt.Sprintf("return strings.Count(%s, \" \")", paramName),
+			fmt.Sprintf("return strings.Count(%s, \",\")", paramName),
+			fmt.Sprintf("return strings.Count(%s, \"/\")", paramName),
+			fmt.Sprintf("return strings.Count(%s, \"\\n\")", paramName),
+		}
+		if body, ok := d.evalFirstBodyCandidate("", paramName, "string", "int", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded string->int body fit the provided examples")
+
+	default:
+		return "", nil, fmt.Errorf("unsupported return type %s for string synthesis", retType)
+	}
+}
+
+func (d *Daemon) synthesizeErrorFuncBody(paramName, paramType, retType, examplesSpec string) (string, []string, error) {
+	items := splitExampleItems(examplesSpec)
+	if len(items) < 2 {
+		return "", nil, fmt.Errorf("need at least 2 input=output examples")
+	}
+	var validPairs, errPairs [][2]string
+	for _, item := range items {
+		a, b, ok := strings.Cut(item, "=")
+		if !ok {
+			return "", nil, fmt.Errorf("invalid example %q (expected in=out)", item)
+		}
+		lhs := unquoteExampleToken(a)
+		rhs := strings.TrimSpace(b)
+		if isErrorOutputSpec(rhs) {
+			errPairs = append(errPairs, [2]string{lhs, rhs})
+		} else {
+			validPairs = append(validPairs, [2]string{lhs, unquoteExampleToken(rhs)})
+		}
+	}
+	if len(validPairs) == 0 {
+		return "", nil, fmt.Errorf("need at least 1 non-error example")
+	}
+
+	switch {
+	case paramType == "int" && retType == "int":
+		ins := make([]string, len(validPairs))
+		outs := make([]string, len(validPairs))
+		for i, p := range validPairs {
+			if _, err := strconv.Atoi(p[0]); err != nil {
+				return "", nil, fmt.Errorf("example input %q is not an int", p[0])
+			}
+			if _, err := strconv.Atoi(p[1]); err != nil {
+				return "", nil, fmt.Errorf("example output %q is not an int", p[1])
+			}
+			ins[i], outs[i] = p[0], p[1]
+		}
+		comp, ok := d.code.SynthesizeExpr(paramName, ins, outs, d.evalCode)
+		if !ok {
+			return "", nil, fmt.Errorf("no grounded expression fit non-error examples")
+		}
+		expr, ok := d.code.ToCode(comp)
+		if !ok {
+			return "", nil, fmt.Errorf("could not render grounded expression")
+		}
+		if len(errPairs) == 0 {
+			body := fmt.Sprintf("return %s, nil", expr)
+			return body, nil, nil
+		}
+		var cases strings.Builder
+		for _, p := range validPairs {
+			fmt.Fprintf(&cases, "if v, err := fn(%s); err != nil || v != %s { return false }\n\t\t", p[0], p[1])
+		}
+		for _, p := range errPairs {
+			if _, err := strconv.Atoi(p[0]); err != nil {
+				return "", nil, fmt.Errorf("error example input %q is not an int", p[0])
+			}
+			fmt.Fprintf(&cases, "if _, err := fn(%s); err == nil { return false }\n\t\t", p[0])
+		}
+		guards := []string{
+			paramName + " <= 0",
+			paramName + " < 0",
+			paramName + " == 0",
+			paramName + " < 1",
+			paramName + " > 0",
+		}
+		var cands []string
+		for _, g := range guards {
+			cands = append(cands, fmt.Sprintf("if %s {\n\treturn 0, errors.New(\"invalid input\")\n}\nreturn %s, nil", g, expr))
+		}
+		if body, ok := d.evalFirstBodyCandidate("", paramName, "int", "(int, error)", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded (int, error) guard fit the provided examples")
+
+	case paramType == "string" && retType == "string":
+		var validCases strings.Builder
+		for _, p := range validPairs {
+			fmt.Fprintf(&validCases, "if fn(%q) != %q { return false }\n\t\t", p[0], p[1])
+		}
+		okBody, ok := d.evalFirstBodyCandidate("", paramName, "string", "string", stringTransformCandidates(paramName, validPairs), validCases.String())
+		if !ok {
+			return "", nil, fmt.Errorf("no grounded string expression fit non-error examples")
+		}
+		okExpr := strings.TrimPrefix(okBody, "return ")
+		if len(errPairs) == 0 {
+			body := fmt.Sprintf("return %s, nil", okExpr)
+			return body, bodyImports(body), nil
+		}
+		var cases strings.Builder
+		for _, p := range validPairs {
+			fmt.Fprintf(&cases, "if v, err := fn(%q); err != nil || v != %q { return false }\n\t\t", p[0], p[1])
+		}
+		for _, p := range errPairs {
+			fmt.Fprintf(&cases, "if _, err := fn(%q); err == nil { return false }\n\t\t", p[0])
+		}
+		guards := []string{
+			fmt.Sprintf("len(%s) == 0", paramName),
+			fmt.Sprintf("strings.TrimSpace(%s) == \"\"", paramName),
+			fmt.Sprintf("strings.Contains(%s, \" \")", paramName),
+		}
+		var cands []string
+		for _, g := range guards {
+			cands = append(cands, fmt.Sprintf("if %s {\n\treturn \"\", errors.New(\"invalid input\")\n}\nreturn %s, nil", g, okExpr))
+		}
+		if body, ok := d.evalFirstBodyCandidate("", paramName, "string", "(string, error)", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded (string, error) guard fit the provided examples")
+
+	default:
+		return "", nil, fmt.Errorf("unsupported (%s, %s, error) signature for synthesis", paramType, retType)
+	}
+}
+
+func (d *Daemon) synthesizeStructFuncBody(paramName, paramType, structName string, fields []code.StructField, retType, examplesSpec string) (string, []string, error) {
+	items := strings.Split(examplesSpec, ";")
+	var pairs [][2]string
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		lhs, rhs, ok := strings.Cut(item, "=")
+		if !ok {
+			return "", nil, fmt.Errorf("invalid struct example %q (expected Type{...}=out)", item)
+		}
+		lhs = strings.TrimSpace(lhs)
+		if strings.HasPrefix(lhs, "{") {
+			lhs = structName + lhs
+		}
+		if strings.HasPrefix(paramType, "*") && !strings.HasPrefix(lhs, "&") {
+			lhs = "&" + lhs
+		}
+		pairs = append(pairs, [2]string{lhs, unquoteExampleToken(rhs)})
+	}
+	if len(pairs) < 2 {
+		return "", nil, fmt.Errorf("need at least 2 semicolon-separated struct examples")
+	}
+
+	var typeDecl strings.Builder
+	fmt.Fprintf(&typeDecl, "type %s struct {\n", structName)
+	for _, f := range fields {
+		fmt.Fprintf(&typeDecl, "\t%s %s\n", f.Name, f.Type)
+	}
+	typeDecl.WriteString("}")
+
+	switch retType {
+	case "bool":
+		var cases strings.Builder
+		for _, p := range pairs {
+			b, err := strconv.ParseBool(strings.TrimSpace(p[1]))
+			if err != nil {
+				return "", nil, fmt.Errorf("example output %q is not a bool", p[1])
+			}
+			fmt.Fprintf(&cases, "if fn(%s) != %t { return false }\n\t\t", p[0], b)
+		}
+		var fieldAtoms [][]string
+		for _, f := range fields {
+			acc := paramName + "." + f.Name
+			var atoms []string
+			switch f.Type {
+			case "bool":
+				atoms = append(atoms, acc, "!"+acc)
+			case "int":
+				for _, k := range []int{0, 1, 10, 18, 21, 100} {
+					atoms = append(atoms,
+						fmt.Sprintf("%s >= %d", acc, k),
+						fmt.Sprintf("%s > %d", acc, k),
+						fmt.Sprintf("%s <= %d", acc, k),
+						fmt.Sprintf("%s < %d", acc, k),
+						fmt.Sprintf("%s == %d", acc, k),
+					)
+				}
+			case "string":
+				atoms = append(atoms,
+					fmt.Sprintf("%s != \"\"", acc),
+					fmt.Sprintf("%s == \"\"", acc),
+					fmt.Sprintf("strings.TrimSpace(%s) != \"\"", acc),
+					fmt.Sprintf("strings.TrimSpace(%s) == \"\"", acc),
+				)
+			}
+			if len(atoms) > 0 {
+				fieldAtoms = append(fieldAtoms, atoms)
+			}
+		}
+		var cands []string
+		for _, atoms := range fieldAtoms {
+			for _, a := range atoms {
+				cands = append(cands, "return "+a)
+			}
+		}
+		for fi := 0; fi < len(fieldAtoms); fi++ {
+			for fj := fi + 1; fj < len(fieldAtoms); fj++ {
+				for _, fa := range fieldAtoms[fi] {
+					for _, fb := range fieldAtoms[fj] {
+						cands = append(cands,
+							fmt.Sprintf("return %s && %s", fa, fb),
+							fmt.Sprintf("return %s || %s", fa, fb),
+						)
+					}
+				}
+			}
+		}
+		if body, ok := d.evalFirstBodyCandidate(typeDecl.String(), paramName, paramType, "bool", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded %s->bool predicate fit the provided examples", paramType)
+
+	case "int":
+		var cases strings.Builder
+		for _, p := range pairs {
+			n, err := strconv.Atoi(strings.TrimSpace(p[1]))
+			if err != nil {
+				return "", nil, fmt.Errorf("example output %q is not an int", p[1])
+			}
+			fmt.Fprintf(&cases, "if fn(%s) != %d { return false }\n\t\t", p[0], n)
+		}
+		var intFields, strFields []string
+		for _, f := range fields {
+			if f.Type == "int" {
+				intFields = append(intFields, paramName+"."+f.Name)
+			} else if f.Type == "string" {
+				strFields = append(strFields, paramName+"."+f.Name)
+			}
+		}
+		var cands []string
+		for _, a := range intFields {
+			cands = append(cands, "return "+a, fmt.Sprintf("return %s * 2", a), fmt.Sprintf("return %s + 1", a))
+		}
+		for i := 0; i < len(intFields); i++ {
+			for j := i + 1; j < len(intFields); j++ {
+				cands = append(cands,
+					fmt.Sprintf("return %s + %s", intFields[i], intFields[j]),
+					fmt.Sprintf("return %s - %s", intFields[i], intFields[j]),
+					fmt.Sprintf("return %s * %s", intFields[i], intFields[j]),
+				)
+			}
+		}
+		for _, s := range strFields {
+			cands = append(cands, fmt.Sprintf("return len(%s)", s))
+		}
+		if body, ok := d.evalFirstBodyCandidate(typeDecl.String(), paramName, paramType, "int", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded %s->int expression fit the provided examples", paramType)
+
+	case "string":
+		var cases strings.Builder
+		for _, p := range pairs {
+			fmt.Fprintf(&cases, "if fn(%s) != %q { return false }\n\t\t", p[0], p[1])
+		}
+		var strFields []string
+		for _, f := range fields {
+			if f.Type == "string" {
+				strFields = append(strFields, paramName+"."+f.Name)
+			}
+		}
+		var cands []string
+		for _, s := range strFields {
+			cands = append(cands,
+				"return "+s,
+				fmt.Sprintf("return strings.TrimSpace(%s)", s),
+				fmt.Sprintf("return strings.ToLower(%s)", s),
+				fmt.Sprintf("return strings.ToUpper(%s)", s),
+			)
+		}
+		for i := 0; i < len(strFields); i++ {
+			for j := i + 1; j < len(strFields); j++ {
+				cands = append(cands,
+					fmt.Sprintf("return %s + \" \" + %s", strFields[i], strFields[j]),
+					fmt.Sprintf("return %s + \":\" + %s", strFields[i], strFields[j]),
+				)
+			}
+		}
+		if body, ok := d.evalFirstBodyCandidate(typeDecl.String(), paramName, paramType, "string", cands, cases.String()); ok {
+			return body, bodyImports(body), nil
+		}
+		return "", nil, fmt.Errorf("no grounded %s->string expression fit the provided examples", paramType)
+
+	default:
+		return "", nil, fmt.Errorf("unsupported return type %s for struct synthesis", retType)
 	}
 }
 
@@ -691,8 +1242,19 @@ func (d *Daemon) handleCode(req wire.Request) wire.Response {
 		}
 		return d.handleCodePatch(req)
 
+	case "diagnose":
+		pkgRel := strings.TrimSpace(req.Query)
+		if pkgRel == "" {
+			pkgRel = "."
+		}
+		diag, err := d.DiagnosePackageTests(pkgRel)
+		if err != nil {
+			return wire.Response{Error: err.Error()}
+		}
+		return wire.Response{OK: true, Say: formatCodeDiagnosis(diag)}
+
 	default:
-		return wire.Response{Error: fmt.Sprintf("unknown code subcommand %q (expected list, index, inspect, callers, or patch)", req.Arg)}
+		return wire.Response{Error: fmt.Sprintf("unknown code subcommand %q (expected list, index, inspect, callers, diagnose, or patch)", req.Arg)}
 	}
 }
 
@@ -752,12 +1314,22 @@ func (d *Daemon) handleCodePatch(req wire.Request) wire.Response {
 		summary = fmt.Sprintf("replace body of %s", funcName)
 	case "synth":
 		examplesSpec := strings.Join(parts[2:], "|")
-		synthBody, serr := d.SynthesizeFuncBody(string(raw), funcName, receiver, examplesSpec)
+		synthBody, neededImports, serr := d.SynthesizeFuncBodyWithImports(string(raw), funcName, receiver, examplesSpec)
 		if serr != nil {
 			return wire.Response{OK: true, Say: "code patch synth: " + serr.Error()}
 		}
 		apply = func(src string) (string, error) {
-			return code.ReplaceFuncBody(src, funcName, receiver, synthBody)
+			updated, err := code.ReplaceFuncBody(src, funcName, receiver, synthBody)
+			if err != nil {
+				return "", err
+			}
+			if len(neededImports) > 0 {
+				updated, err = code.EnsureImports(updated, neededImports...)
+				if err != nil {
+					return "", err
+				}
+			}
+			return updated, nil
 		}
 		summary = fmt.Sprintf("synthesize body for %s (%s)", funcName, strings.Join(strings.Fields(synthBody), " "))
 	default:
@@ -862,6 +1434,270 @@ func (d *Daemon) planCodeQuery(raw string) (string, bool) {
 		if info, ok := d.InspectGoFunction(target); ok {
 			return fmt.Sprintf("No indexed Go functions call %s.%s.", info.Package, info.FullName), true
 		}
+
+	case low == "diagnose" || low == "diagnose tests" || low == "diagnose tests in" ||
+		strings.HasPrefix(low, "diagnose tests in ") || strings.HasPrefix(low, "diagnose "):
+		rawClean := strings.TrimSpace(strings.TrimRight(trimmed, " ?!"))
+		rawLow := strings.ToLower(rawClean)
+		pkg := "."
+		switch {
+		case strings.HasPrefix(rawLow, "diagnose tests in "):
+			pkg = strings.TrimSpace(rawClean[len("diagnose tests in "):])
+		case rawLow == "diagnose" || rawLow == "diagnose tests" || rawLow == "diagnose tests in":
+			pkg = "."
+		case strings.HasPrefix(rawLow, "diagnose "):
+			pkg = strings.TrimSpace(rawClean[len("diagnose "):])
+		}
+		if pkg == "" {
+			pkg = "."
+		}
+		diag, err := d.DiagnosePackageTests(pkg)
+		if err != nil {
+			return fmt.Sprintf("I could not diagnose tests in %s: %s", pkg, err.Error()), true
+		}
+		return formatCodeDiagnosis(diag), true
 	}
 	return "", false
+}
+
+// TestFailure records a single failing Go test case and any indexed functions
+// implicated by its output or package.
+type TestFailure struct {
+	Package  string   `json:"package"`
+	Test     string   `json:"test"`
+	File     string   `json:"file,omitempty"`
+	Line     int      `json:"line,omitempty"`
+	Summary  string   `json:"summary"`
+	Suspects []string `json:"suspects,omitempty"`
+}
+
+// CodeDiagnosis summarizes failing tests in a Go package and maps them onto
+// indexed AST functions for targeted repair.
+type CodeDiagnosis struct {
+	Package  string        `json:"package"`
+	Passed   bool          `json:"passed"`
+	Failures []TestFailure `json:"failures,omitempty"`
+}
+
+type goTestJSONEvent struct {
+	Action  string `json:"Action"`
+	Package string `json:"Package"`
+	Test    string `json:"Test"`
+	Output  string `json:"Output"`
+}
+
+// DiagnosePackageTests runs `go test -json` on pkgRel inside SourcePath, indexes
+// package functions into the durable AST graph if needed, and maps failing test
+// output and source references onto likely suspect functions.
+func (d *Daemon) DiagnosePackageTests(pkgRel string) (CodeDiagnosis, error) {
+	if !d.cfg.RuntimeEnabled || d.cfg.SourcePath == "" {
+		return CodeDiagnosis{}, fmt.Errorf("diagnose needs runtime_enabled and source_path")
+	}
+	root := filepath.Clean(d.cfg.SourcePath)
+	cleanRel := filepath.Clean(strings.TrimSpace(pkgRel))
+	if cleanRel == "" {
+		cleanRel = "."
+	}
+	var target string
+	var dirToIndex string
+	switch cleanRel {
+	case ".":
+		target = "."
+		dirToIndex = root
+	case "...":
+		target = "./..."
+		dirToIndex = root
+	default:
+		trimmed := strings.TrimSuffix(cleanRel, "/...")
+		full := filepath.Join(root, trimmed)
+		if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+			return CodeDiagnosis{}, fmt.Errorf("package path %q must stay inside source_path", pkgRel)
+		}
+		dirToIndex = full
+		if strings.HasSuffix(cleanRel, "/...") {
+			target = "./" + filepath.ToSlash(trimmed) + "/..."
+		} else {
+			target = "./" + filepath.ToSlash(trimmed)
+		}
+	}
+
+	if st, err := os.Stat(dirToIndex); err == nil && st.IsDir() {
+		_, _ = d.IndexGoPackage(dirToIndex)
+	}
+	indexed := d.ListIndexedGoFuncs("")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "test", "-json", target)
+	cmd.Dir = root
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+
+	outputs := map[string][]string{}
+	var failedOrder []string
+	failedSeen := map[string]bool{}
+	var pkgFailures []TestFailure
+
+	for _, line := range strings.Split(outBuf.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] != '{' {
+			continue
+		}
+		var ev goTestJSONEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		key := ev.Package + "#" + ev.Test
+		if ev.Output != "" {
+			trimmedOut := strings.TrimRight(ev.Output, "\r\n")
+			outputs[key] = append(outputs[key], trimmedOut)
+		}
+		if (ev.Action == "fail" || ev.Action == "build-fail") && ev.Test != "" {
+			if !failedSeen[key] {
+				failedSeen[key] = true
+				failedOrder = append(failedOrder, key)
+			}
+		} else if (ev.Action == "fail" || ev.Action == "build-fail") && ev.Test == "" {
+			lines := outputs[key]
+			if len(lines) > 0 && !failedSeen[ev.Package+"#BUILD"] {
+				failedSeen[ev.Package+"#BUILD"] = true
+				pkgFailures = append(pkgFailures, TestFailure{
+					Package: ev.Package,
+					Test:    "(build)",
+					Summary: strings.Join(lines, " | "),
+				})
+			}
+		}
+	}
+
+	diag := CodeDiagnosis{Package: target, Passed: runErr == nil && len(failedOrder) == 0 && len(pkgFailures) == 0}
+	if diag.Passed {
+		return diag, nil
+	}
+
+	for _, key := range failedOrder {
+		pkg, testName, _ := strings.Cut(key, "#")
+		lines := outputs[key]
+		fileRef, lineNum, summary := summarizeTestFailureLines(lines)
+		suspects := rankSuspectFuncs(indexed, testName, strings.Join(lines, "\n"), pkg)
+		diag.Failures = append(diag.Failures, TestFailure{
+			Package:  pkg,
+			Test:     testName,
+			File:     fileRef,
+			Line:     lineNum,
+			Summary:  summary,
+			Suspects: suspects,
+		})
+	}
+	if len(diag.Failures) == 0 {
+		if len(pkgFailures) > 0 {
+			diag.Failures = pkgFailures
+		} else if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			diag.Failures = []TestFailure{{Package: target, Test: "(go test)", Summary: msg}}
+		}
+	}
+	return diag, nil
+}
+
+func summarizeTestFailureLines(lines []string) (fileRef string, lineNum int, summary string) {
+	var best string
+	for _, raw := range lines {
+		s := strings.TrimSpace(raw)
+		if s == "" || strings.HasPrefix(s, "=== RUN") || strings.HasPrefix(s, "--- FAIL") {
+			continue
+		}
+		if idx := strings.Index(s, ".go:"); idx > 0 && fileRef == "" {
+			rest := s[idx+4:]
+			if colon := strings.IndexByte(rest, ':'); colon > 0 {
+				if ln, err := strconv.Atoi(rest[:colon]); err == nil {
+					fileRef = s[:idx+3]
+					lineNum = ln
+					best = strings.TrimSpace(rest[colon+1:])
+					continue
+				}
+			}
+		}
+		if best == "" {
+			best = s
+		}
+	}
+	if best == "" && len(lines) > 0 {
+		best = strings.TrimSpace(lines[len(lines)-1])
+	}
+	return fileRef, lineNum, best
+}
+
+func rankSuspectFuncs(indexed []IndexedGoFunc, testName, outText, pkg string) []string {
+	testBare := strings.TrimPrefix(testName, "Test")
+	pkgLeaf := pkg
+	if slash := strings.LastIndexByte(pkg, '/'); slash >= 0 {
+		pkgLeaf = pkg[slash+1:]
+	}
+	type ranked struct {
+		name  string
+		score int
+	}
+	var cands []ranked
+	for _, fn := range indexed {
+		bare := fn.FullName
+		if dot := strings.LastIndexByte(bare, '.'); dot >= 0 {
+			bare = bare[dot+1:]
+		}
+		if bare == "main" || bare == "init" {
+			continue
+		}
+		sc := 0
+		if strings.Contains(outText, fn.FullName) || strings.Contains(outText, bare+"(") {
+			sc += 4
+		} else if strings.Contains(outText, bare) {
+			sc += 2
+		}
+		if testBare != "" && (strings.Contains(testBare, bare) || strings.Contains(bare, testBare)) {
+			sc += 3
+		}
+		if sc == 0 && (pkgLeaf == "" || fn.Package == pkgLeaf || fn.Package == "main") {
+			sc = 1
+		}
+		if sc > 0 {
+			cands = append(cands, ranked{name: fn.Package + "." + fn.FullName, score: sc})
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].name < cands[j].name
+	})
+	var out []string
+	for i, c := range cands {
+		if i >= 5 {
+			break
+		}
+		out = append(out, c.name)
+	}
+	return out
+}
+
+func formatCodeDiagnosis(diag CodeDiagnosis) string {
+	if diag.Passed {
+		return fmt.Sprintf("All Go tests in %s passed.", diag.Package)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Found %d failing test(s) in %s:", len(diag.Failures), diag.Package)
+	for _, f := range diag.Failures {
+		fmt.Fprintf(&sb, " %s", f.Test)
+		if f.File != "" && f.Line > 0 {
+			fmt.Fprintf(&sb, " (%s:%d)", f.File, f.Line)
+		}
+		if f.Summary != "" {
+			fmt.Fprintf(&sb, ": %s", f.Summary)
+		}
+		if len(f.Suspects) > 0 {
+			fmt.Fprintf(&sb, " [suspects: %s]", strings.Join(f.Suspects, ", "))
+		}
+		sb.WriteString(";")
+	}
+	return strings.TrimSuffix(sb.String(), ";") + "."
 }

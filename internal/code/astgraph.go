@@ -435,3 +435,125 @@ func RenderComputationBody(e *Engine, c Computation) (string, bool) {
 	}
 	return "return " + expr, true
 }
+
+// StructField describes one field of a Go struct definition.
+type StructField struct {
+	Name string
+	Type string
+}
+
+// ParseStructsAST extracts struct type definitions and their ordered fields
+// from a Go source file.
+func ParseStructsAST(src string) (map[string][]StructField, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "source.go", src, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]StructField)
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				continue
+			}
+			var fields []StructField
+			for _, f := range st.Fields.List {
+				typ := render(fset, f.Type)
+				if len(f.Names) == 0 {
+					fields = append(fields, StructField{Name: typ, Type: typ})
+					continue
+				}
+				for _, ident := range f.Names {
+					fields = append(fields, StructField{Name: ident.Name, Type: typ})
+				}
+			}
+			out[ts.Name.Name] = fields
+		}
+	}
+	return out, nil
+}
+
+// ParseReceiverIdent returns the receiver identifier of funcName if it is a
+// method with an explicit receiver parameter name.
+func ParseReceiverIdent(src, funcName, receiver string) string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "source.go", src, 0)
+	if err != nil {
+		return ""
+	}
+	wantRecv := strings.TrimPrefix(strings.TrimSpace(receiver), "*")
+	for _, decl := range file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != funcName || fd.Recv == nil || len(fd.Recv.List) == 0 {
+			continue
+		}
+		recvField := fd.Recv.List[0]
+		gotRecv := strings.TrimPrefix(render(fset, recvField.Type), "*")
+		if wantRecv != "" && gotRecv != wantRecv {
+			continue
+		}
+		if len(recvField.Names) > 0 {
+			return recvField.Names[0].Name
+		}
+	}
+	return ""
+}
+
+// EnsureImports adds any missing standard library or package imports to a Go
+// source file and returns formatted, verified Go source.
+func EnsureImports(src string, pkgs ...string) (string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "source.go", src, parser.ParseComments)
+	if err != nil {
+		return "", err
+	}
+	existing := make(map[string]bool, len(file.Imports))
+	for _, imp := range file.Imports {
+		existing[strings.Trim(imp.Path.Value, "\"")] = true
+	}
+	var missing []string
+	seen := make(map[string]bool, len(pkgs))
+	for _, p := range pkgs {
+		p = strings.Trim(strings.TrimSpace(p), "\"")
+		if p == "" || existing[p] || seen[p] {
+			continue
+		}
+		seen[p] = true
+		missing = append(missing, p)
+	}
+	if len(missing) == 0 {
+		return src, nil
+	}
+
+	var block strings.Builder
+	for _, p := range missing {
+		fmt.Fprintf(&block, "\t%q\n", p)
+	}
+
+	var updated string
+	var importBlock *ast.GenDecl
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if ok && gd.Tok == token.IMPORT && gd.Lparen.IsValid() && gd.Rparen.IsValid() {
+			importBlock = gd
+			break
+		}
+	}
+	if importBlock != nil {
+		off := fset.Position(importBlock.Rparen).Offset
+		updated = src[:off] + block.String() + src[off:]
+	} else {
+		off := fset.Position(file.Name.End()).Offset
+		updated = src[:off] + "\n\nimport (\n" + block.String() + ")\n" + src[off:]
+	}
+	return formatAndVerifyGo(updated)
+}

@@ -100,6 +100,13 @@ cxn:es:compare_differ_kind:plain	{a} es {a_kind}, mientras que {b} es {b_kind}.	
 cxn:es:compare_alike_unknown:plain	Todavía no sé en qué se parecen {a} y {b}.	es	
 cxn:es:compare_differ_unknown:plain	Todavía no sé en qué se diferencian {a} y {b}.	es	
 cxn:es:nothing_more:plain	No tengo nada más que añadir sobre eso.	es	
+cxn:es:why_reason:plain	Porque {reason}.	es	
+cxn:es:why_chain:plain	Porque {first}, ya que {second}.	es	
+cxn:es:what_if_then:plain	Si {cond}, entonces {outcome}.	es	
+cxn:es:what_if_unless:plain	A menos que {cond}, {outcome}.	es	
+cxn:es:what_if_unknown:plain	Todavía no sé qué pasa si {cond}.	es	
+cxn:es:reasoned_elab:plain	He razonado que {clause}	es	
+cxn:es:worked_out:plain	He deducido que {clauses}	es	
 
 # Discourse and epistemic surface words
 surface:es:article	el	es
@@ -136,7 +143,7 @@ surface:es:know_yes	Sí, conozco {obj}.	es
 surface:es:know_no	No, no conozco {obj}.	es
 surface:es:know_prop_yes	Sí, sé que {clause}.	es
 surface:es:know_prop_no	No, no sé que {clause}.	es
-surface:es:suppose_leads	supongamos que	es
+surface:es:suppose_leads	supongamos que,qué pasa si	es
 surface:es:suppose_ack	Supongamos que {clause}.	es
 surface:es:continue_phrases	sigue,dime más,qué más	es
 surface:es:release_phrases	olvídalo,no importa	es

@@ -3120,11 +3120,19 @@ func (d *Daemon) planFilteredClassQuestion(frame grammar.Frame, raw string) (str
 // posed rather than one role-fit reordered. It returns false when the utterance
 // is not a supposition, so ordinary handling stands. "Never mind" releases it.
 func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
-	clause, ok := d.supposeClause(frame.Lang, raw)
+	clause, isWhatIf, ok := d.supposeClauseKind(frame.Lang, raw)
 	if !ok {
 		return "", false
 	}
+	if isWhatIf {
+		if ans, ok := d.planWhatIfConditional(frame.Lang, clause); ok {
+			return ans, true
+		}
+	}
 	cannot := func() (string, bool) {
+		if isWhatIf {
+			return d.realizeWhatIfUnknown(frame.Lang, clause), true
+		}
 		return d.realizeAs(frame.Lang, grammar.Frame{Force: grammar.ForceStatement,
 			Action: grammar.Term{Phrase: "know"}, Negate: true, Patient: grammar.Term{Phrase: "that"}}, d.chem.Snapshot()), true
 	}
@@ -3155,6 +3163,24 @@ func (d *Daemon) planSuppose(frame grammar.Frame, raw string) (string, bool) {
 		},
 		Past: past,
 	})
+	if isWhatIf {
+		if cat := d.groundedKindIn(patient.Concept.ID, frame.Lang); cat != nil {
+			if conseq, ok := d.gram.Speak(frame.Lang, grammar.Meaning{
+				Relation: grammar.Term{Phrase: d.relationName(rel.Content, frame.Lang)},
+				Roles: map[string]grammar.Term{
+					"agent":   {Phrase: d.conceptName(agent.Concept.ID, agent.Concept.Content, frame.Lang), Definite: true},
+					"patient": {Phrase: d.conceptName(cat.ID, cat.Content, frame.Lang)},
+				},
+				Past: past,
+			}); ok && conseq != "" {
+				prob := d.gram.Word(normalizeTongue(frame.Lang), "probably")
+				if prob == "" {
+					prob = "probably"
+				}
+				return d.realizeWhatIf(frame.Lang, echo, prob+" "+lowerFirst(conseq), false), true
+			}
+		}
+	}
 	return d.supposeAck(frame.Lang, echo), true
 }
 
@@ -3216,10 +3242,22 @@ func (d *Daemon) matchContinueLang(raw string) (string, bool) {
 // supposeClause reads the clause of a supposition after a tongue's memory-resident
 // suppose_leads prefix, with any trailing mark dropped.
 func (d *Daemon) supposeClause(lang, raw string) (string, bool) {
+	clause, _, ok := d.supposeClauseKind(lang, raw)
+	return clause, ok
+}
+
+func (d *Daemon) supposeClauseKind(lang, raw string) (string, bool, bool) {
 	if lang == "" {
 		lang = "en"
 	}
 	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(raw)), "?"))
+	if lang == "tr" && strings.HasSuffix(s, " olursa ne olur") {
+		inner := strings.TrimSpace(strings.TrimSuffix(s, " olursa ne olur"))
+		inner = strings.TrimSpace(strings.TrimPrefix(inner, "eğer "))
+		if inner != "" {
+			return inner, true, true
+		}
+	}
 	leads := splitCSVSurface(d.gram.Word(lang, "suppose_leads"))
 	if len(leads) == 0 && lang == "en" {
 		leads = []string{"suppose that", "suppose", "imagine that", "imagine", "what if"}
@@ -3227,11 +3265,12 @@ func (d *Daemon) supposeClause(lang, raw string) (string, bool) {
 	for _, lead := range leads {
 		if rest, ok := strings.CutPrefix(s, lead+" "); ok {
 			if rest = strings.TrimSpace(rest); rest != "" {
-				return rest, true
+				isWhatIf := lead == "what if" || lead == "qué pasa si" || lead == "quid si"
+				return rest, isWhatIf, true
 			}
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // matchReleaseLang reports which tongue's memory-resident release_phrases

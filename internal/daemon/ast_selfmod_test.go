@@ -370,3 +370,201 @@ func TestAbsVal(t *testing.T) {
 		t.Fatal("original main.go must remain untouched after handleCode patch")
 	}
 }
+
+func TestCodeSynthesizeStringErrorAndStructBodies(t *testing.T) {
+	d, _ := testDaemon(t)
+	var logBuf bytes.Buffer
+	d.out = &logBuf
+	d.home = t.TempDir()
+	d.cfg.RuntimeEnabled = true
+
+	sampleSrc := `package demo
+
+type User struct {
+	Age    int
+	Active bool
+	Name   string
+}
+
+func NormalizeSlug(s string) string {
+	return ""
+}
+
+func HasAtSign(s string) bool {
+	return false
+}
+
+func WordCount(s string) int {
+	return 0
+}
+
+func DoublePositive(n int) (int, error) {
+	return 0, nil
+}
+
+func CleanTitle(s string) (string, error) {
+	return "", nil
+}
+
+func CanVote(u User) bool {
+	return false
+}
+
+func (u User) DisplayName() string {
+	return ""
+}
+`
+	body, imports, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "NormalizeSlug", "", `"  Hello  "=hello;" WORLD "=world`)
+	if err != nil {
+		t.Fatalf("NormalizeSlug synth failed: %v", err)
+	}
+	if !strings.Contains(body, "strings.ToLower") || !strings.Contains(body, "strings.TrimSpace") || len(imports) == 0 || imports[0] != "strings" {
+		t.Fatalf("unexpected NormalizeSlug synth (%q, %v)", body, imports)
+	}
+
+	bBody, _, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "HasAtSign", "", `"a@b.com"=true;"plain"=false`)
+	if err != nil || !strings.Contains(bBody, "strings.Contains(s, \"@\")") {
+		t.Fatalf("HasAtSign synth = (%q, %v), want strings.Contains(@)", bBody, err)
+	}
+
+	iBody, _, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "WordCount", "", `"one two"=2;"alpha beta gamma"=3`)
+	if err != nil || !strings.Contains(iBody, "strings.Fields(s)") {
+		t.Fatalf("WordCount synth = (%q, %v), want strings.Fields(s)", iBody, err)
+	}
+
+	errBody, errImps, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "DoublePositive", "", "0=err;-2=err;2=4;3=6")
+	if err != nil {
+		t.Fatalf("DoublePositive synth failed: %v", err)
+	}
+	if !strings.Contains(errBody, "errors.New") || !strings.Contains(errBody, "<= 0") || len(errImps) == 0 {
+		t.Fatalf("unexpected DoublePositive synth (%q, %v)", errBody, errImps)
+	}
+
+	sErrBody, sErrImps, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "CleanTitle", "", `""=err;"  "=err;" go "=GO;"doc"=DOC`)
+	if err != nil {
+		t.Fatalf("CleanTitle synth failed: %v", err)
+	}
+	if !strings.Contains(sErrBody, "errors.New") || !strings.Contains(sErrBody, "strings.ToUpper") || len(sErrImps) < 2 {
+		t.Fatalf("unexpected CleanTitle synth (%q, %v)", sErrBody, sErrImps)
+	}
+
+	stBody, _, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "CanVote", "", `User{Age:20,Active:true}=true;User{Age:20,Active:false}=false;User{Age:15,Active:true}=false`)
+	if err != nil {
+		t.Fatalf("CanVote struct synth failed: %v", err)
+	}
+	if !strings.Contains(stBody, "u.Age") || !strings.Contains(stBody, "u.Active") {
+		t.Fatalf("expected multi-field struct predicate using Age and Active, got %q", stBody)
+	}
+
+	methBody, _, err := d.SynthesizeFuncBodyWithImports(sampleSrc, "DisplayName", "User", `User{Name:" ada "}=ada;User{Name:"bob"}=bob`)
+	if err != nil || !strings.Contains(methBody, "strings.TrimSpace(u.Name)") {
+		t.Fatalf("DisplayName method synth = (%q, %v), want TrimSpace(u.Name)", methBody, err)
+	}
+
+	// EnsureImports injects missing stdlib imports cleanly while keeping valid formatting.
+	withImp, err := code.EnsureImports(sampleSrc, "errors", "strings")
+	if err != nil {
+		t.Fatalf("EnsureImports failed: %v", err)
+	}
+	if !strings.Contains(withImp, "\"errors\"") || !strings.Contains(withImp, "\"strings\"") {
+		t.Fatalf("missing expected imports after EnsureImports:\n%s", withImp)
+	}
+}
+
+func TestDiagnosePackageTestsAndSynthesizeFix(t *testing.T) {
+	d, _ := testDaemon(t)
+	var logBuf bytes.Buffer
+	d.out = &logBuf
+	d.home = t.TempDir()
+
+	srcDir := t.TempDir()
+	goMod := "module diagapp\n\ngo 1.23\n"
+	mainGo := `package main
+
+func NormalizeTag(s string) string {
+	return s
+}
+
+func main() {}
+`
+	mainTest := `package main
+
+import "testing"
+
+func TestNormalizeTag(t *testing.T) {
+	if got := NormalizeTag("  GOLEM "); got != "golem" {
+		t.Fatalf("NormalizeTag returned %q, want %q", got, "golem")
+	}
+	if got := NormalizeTag("TEST"); got != "test" {
+		t.Fatalf("NormalizeTag(TEST) returned %q, want %q", got, "test")
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main_test.go"), []byte(mainTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.cfg.RuntimeEnabled = true
+	d.cfg.SourcePath = srcDir
+	d.cfg.MainPackage = "."
+
+	diag, err := d.DiagnosePackageTests(".")
+	if err != nil {
+		t.Fatalf("DiagnosePackageTests failed: %v", err)
+	}
+	if diag.Passed || len(diag.Failures) != 1 {
+		t.Fatalf("expected 1 failing test, got %+v", diag)
+	}
+	f := diag.Failures[0]
+	if f.Test != "TestNormalizeTag" || f.File != "main_test.go" || f.Line == 0 {
+		t.Fatalf("unexpected failure details: %+v", f)
+	}
+	foundSuspect := false
+	for _, s := range f.Suspects {
+		if strings.Contains(s, "NormalizeTag") {
+			foundSuspect = true
+			break
+		}
+	}
+	if !foundSuspect {
+		t.Fatalf("expected NormalizeTag among suspects, got %v", f.Suspects)
+	}
+
+	resp := d.handleCode(wire.Request{Cmd: "code", Arg: "diagnose", Query: "."})
+	if !resp.OK || !strings.Contains(resp.Say, "TestNormalizeTag") || !strings.Contains(resp.Say, "NormalizeTag") {
+		t.Fatalf("unexpected handleCode diagnose response: %+v", resp)
+	}
+	if nlSay, ok := d.planCodeQuery("diagnose tests in ."); !ok || !strings.Contains(nlSay, "TestNormalizeTag") {
+		t.Fatalf("unexpected natural-language diagnose response (%v, %q)", ok, nlSay)
+	}
+
+	d.reqPrincipal = principal{architectSigned: true}
+	patchResp := d.handleCode(wire.Request{
+		Cmd:     "code",
+		Arg:     "patch",
+		Command: "synth",
+		Query:   "main.go",
+		Content: `NormalizeTag||"  GOLEM "=golem;"TEST"=test`,
+	})
+	if !patchResp.OK || !strings.Contains(patchResp.Say, "building and testing a candidate patch") {
+		t.Fatalf("expected async build start for NormalizeTag synth patch, got %+v", patchResp)
+	}
+	select {
+	case ev := <-d.execDone:
+		delete(d.running, ev.id)
+		ev.finish(ev.ran, ev.ok, ev.outcome)
+		if !ev.ok {
+			t.Fatalf("synthesized NormalizeTag patch failed isolated build/test: %s", logBuf.String())
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("timed out waiting for async NormalizeTag patch build")
+	}
+	if _, err := os.Stat(filepath.Join(d.home, "stage", operatorCandidate)); err != nil {
+		t.Fatalf("expected staged candidate binary: %v", err)
+	}
+}

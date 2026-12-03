@@ -82,17 +82,49 @@ func (d *Daemon) planBecause(frame grammar.Frame, raw string, momentID uint64) (
 // since a taught verb is no seeded event verb for the frame parser. It
 // declines when the clause resolves to no proposition or no cause was told,
 // so the succession walk and its admission stand.
+const maxCausalChainDepth = 4
+
+func (d *Daemon) speakCausalClaim(lang string, agentID, patientID uint64, relContent string) (string, bool) {
+	wantIDs := []uint64{agentID}
+	if patientID != 0 {
+		wantIDs = append(wantIDs, patientID)
+	}
+	pair, err := d.store.FragmentsByIDs(wantIDs)
+	if err != nil || len(pair) != len(wantIDs) {
+		return "", false
+	}
+	gloss := map[uint64]string{}
+	for _, f := range pair {
+		gloss[f.ID] = d.conceptName(f.ID, f.Content, lang)
+	}
+	roles := map[string]grammar.Term{
+		"agent": {Phrase: gloss[agentID], Definite: true},
+	}
+	if patientID != 0 {
+		roles["patient"] = grammar.Term{Phrase: gloss[patientID], Definite: true}
+	}
+	return d.gram.Speak(lang, grammar.Meaning{
+		Relation: grammar.Term{Phrase: d.relationName(relContent, lang)},
+		Lang:     lang,
+		Past:     true, // the told cause recounts what had happened
+		Roles:    roles,
+	})
+}
+
 func (d *Daemon) planWhyCause(frame grammar.Frame, raw string) (string, bool) {
 	rel, knowns := d.multiRoleQuestionParts(frame.Lang, raw)
 	if rel == nil || len(knowns) < 1 {
+		if ans, ok := d.planWhyProcedure(frame, raw); ok {
+			return ans, true
+		}
 		return "", false // not a proposition why; the succession walk owns the event shapes
 	}
-	// A why about a transitive proposition with no told cause is a gap, admitted and
-	// inviting: the succession walk below would recite scene order (which telling
-	// happened to precede which) in the why register. For a 1-argument clause with no
-	// told cause, decline so event-sequence queries ("why did make test fail") still
-	// reach the succession walk.
+	// A why about a transitive proposition with no told cause checks stored causal
+	// procedures first, and otherwise admits ignorance rather than reciting scene order.
 	admit := func() (string, bool) {
+		if ans, ok := d.planWhyProcedure(frame, raw); ok {
+			return ans, true
+		}
 		if len(knowns) < 2 {
 			return "", false
 		}
@@ -108,53 +140,60 @@ func (d *Daemon) planWhyCause(frame grammar.Frame, raw string) (string, bool) {
 	if !ok {
 		return admit()
 	}
-	edges, err := d.store.LinksFromRel([]uint64{moment}, memory.RelCause)
-	if err != nil || len(edges) == 0 {
+
+	var reasons []string
+	seenMoment := map[uint64]bool{moment: true}
+	seenClaim := map[string]bool{}
+	curMoment := moment
+	for hop := 0; hop < maxCausalChainDepth; hop++ {
+		edges, err := d.store.LinksFromRel([]uint64{curMoment}, memory.RelCause)
+		if err != nil || len(edges) == 0 {
+			break
+		}
+		causeNodeID := edges[0].To
+		agentID, patientID, relContent, ok := d.causeClaimAt(causeNodeID)
+		if !ok {
+			break
+		}
+		claimKey := claimTemplate(relContent, agentID, patientID)
+		if seenClaim[claimKey] {
+			break
+		}
+		seenClaim[claimKey] = true
+
+		line, sok := d.speakCausalClaim(frame.Lang, agentID, patientID, relContent)
+		if !sok {
+			if hop == 0 {
+				return "", false
+			}
+			break
+		}
+		reasons = append(reasons, line)
+		if hop == 0 && patientID != 0 {
+			// The first hop records the direct causal provenance on traceClaim so
+			// "how do you know" / "why do you say that" still names the source.
+			d.traceClaim(relContent, agentID, patientID, line, []uint64{causeNodeID})
+		}
+
+		var nextMoment uint64
+		if nextEdges, err := d.store.LinksFromRel([]uint64{causeNodeID}, memory.RelCause); err == nil && len(nextEdges) > 0 {
+			nextMoment = causeNodeID
+		} else if nextRel := d.resolveRelation(relContent); nextRel != nil {
+			if pm, ok := d.propositionMomentWithCause(nextRel, agentID, patientID); ok {
+				nextMoment = pm
+			}
+		}
+		if nextMoment == 0 || seenMoment[nextMoment] {
+			break
+		}
+		seenMoment[nextMoment] = true
+		curMoment = nextMoment
+	}
+	if len(reasons) == 0 {
 		return admit()
-	}
-	agentID, patientID, relContent, ok := d.causeClaimAt(edges[0].To)
-	if !ok {
-		return admit()
-	}
-	wantIDs := []uint64{agentID}
-	if patientID != 0 {
-		wantIDs = append(wantIDs, patientID)
-	}
-	pair, err := d.store.FragmentsByIDs(wantIDs)
-	if err != nil || len(pair) != len(wantIDs) {
-		return "", false
-	}
-	gloss := map[uint64]string{}
-	for _, f := range pair {
-		gloss[f.ID] = d.conceptName(f.ID, f.Content, frame.Lang)
-	}
-	roles := map[string]grammar.Term{
-		"agent": {Phrase: gloss[agentID], Definite: true},
-	}
-	if patientID != 0 {
-		roles["patient"] = grammar.Term{Phrase: gloss[patientID], Definite: true}
-	}
-	line, ok := d.gram.Speak(frame.Lang, grammar.Meaning{
-		Relation: grammar.Term{Phrase: d.relationName(relContent, frame.Lang)},
-		Lang:     frame.Lang,
-		Past:     true, // the told cause recounts what had happened
-		Roles:    roles,
-	})
-	if !ok {
-		return "", false
 	}
 	d.noteFocus(knowns[0]) // the asked-about subject stays the topic
-	// The why answer asserts the cause clause, so the telling that laid the
-	// cause is its proof: the trace points at that moment, and the probe will
-	// name its teller.
-	if patientID != 0 {
-		d.traceClaim(relContent, agentID, patientID, line, []uint64{edges[0].To})
-	}
-	because := d.gram.Word(frame.Lang, "because")
-	if because == "" {
-		return line, true
-	}
-	return upperFirst(because) + " " + lowerFirst(line), true
+	return d.realizeWhyChain(frame.Lang, reasons), true
 }
 
 // causeClaimAt reconstructs either a transitive or intransitive proposition at a
