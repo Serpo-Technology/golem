@@ -29,6 +29,7 @@ peer_mod = load_module("golem_peer", "golem-peer.py")
 web_mod = load_module("golem_webchat", "golem-webchat.py")
 speak_mod = load_module("golem_speak", "golem-speak.py")
 vision_mod = load_module("golem_vision", "golem-vision.py")
+senses_mod = load_module("golem_senses", "golem-senses.py")
 
 
 def make_tiny_png():
@@ -477,6 +478,25 @@ class VisionGatingTests(unittest.TestCase):
         )
         self.assertTrue(send)
         self.assertEqual(reason, "changed")
+
+
+class SensesThrottleTests(unittest.TestCase):
+    def test_syslog_rate_limit_and_dedup(self):
+        recent = {}
+        ok, _ = senses_mod.should_emit_syslog("Timestamp ... header", 10.0, 0.0, recent)
+        self.assertFalse(ok)
+        ok, clean = senses_mod.should_emit_syslog("E disk full", 10.0, 0.0, recent, min_interval=10.0)
+        self.assertTrue(ok)
+        self.assertEqual(clean, "E disk full")
+        # Too soon after previous send -> dropped.
+        ok, _ = senses_mod.should_emit_syslog("E other error", 12.0, 10.0, recent, min_interval=10.0)
+        self.assertFalse(ok)
+        # Identical line within dedup_window -> dropped even after min_interval.
+        ok, _ = senses_mod.should_emit_syslog("E disk full", 25.0, 10.0, recent, min_interval=10.0, dedup_window=60.0)
+        self.assertFalse(ok)
+        # Distinct line after min_interval -> allowed.
+        ok, _ = senses_mod.should_emit_syslog("E other error", 25.0, 10.0, recent, min_interval=10.0, dedup_window=60.0)
+        self.assertTrue(ok)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ HOST_SCREEN=0
 HOST_MIC=0
 HOST_SPEAK=0
 HOST_SENSES=0
+HOST_SYSLOG=0
 CAFFEINATE=0
 TUNNEL=0
 TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
@@ -43,8 +44,9 @@ Options:
   --host-screen           Stream Mac desktop frames via golem-vision.py
   --host-mic              Stream Mac microphone clips via golem-hear.py
   --host-speak            Speak GOLEM replies on Mac via golem-speak.py
-  --host-senses           Feed Mac load/syslog/window via golem-senses.py
-  --host-all              Enable camera, mic, speaker, and host senses
+  --host-senses           Feed Mac vitals + frontmost app via golem-senses.py
+  --host-syslog           Also include throttled macOS error log stream in host-senses
+  --host-all              Enable camera, mic, speaker, and host vitals/app senses
   --caffeinate            Keep macOS awake during idle periods (allows display sleep)
   --tunnel                Start cloudflared Quick Tunnel for HTTPS phone access
   --tunnel-token TOKEN    Run a named Cloudflare Tunnel with the given token
@@ -68,6 +70,7 @@ while [ "$#" -gt 0 ]; do
     --host-mic) HOST_MIC=1; shift ;;
     --host-speak) HOST_SPEAK=1; shift ;;
     --host-senses) HOST_SENSES=1; shift ;;
+    --host-syslog) HOST_SENSES=1; HOST_SYSLOG=1; shift ;;
     --host-all)
       HOST_CAMERA=1
       HOST_MIC=1
@@ -126,6 +129,7 @@ TOKEN_FILE="$STATE_DIR/webchat.token"
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]:-}"; do
+    pkill -P "$pid" 2>/dev/null || true
     if kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
     fi
@@ -179,19 +183,23 @@ if [ "$RUN_PEER" -eq 1 ]; then
 fi
 
 if [ "$HOST_CAMERA" -eq 1 ]; then
-  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 6 --change-threshold 16 --min-send-interval 30
+  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 12 --change-threshold 18 --min-send-interval 45
 fi
 if [ "$HOST_SCREEN" -eq 1 ]; then
-  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 8 --change-threshold 6 --min-send-interval 30
+  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 15 --change-threshold 6 --min-send-interval 45
 fi
 if [ "$HOST_MIC" -eq 1 ]; then
-  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.5 --min-send-interval 15 --channel hearing:mic
+  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.0 --pause 5.0 --min-send-interval 15 --channel hearing:mic
 fi
 if [ "$HOST_SPEAK" -eq 1 ]; then
   start_bg speak python3 "$ROOT/adapters/golem-speak.py" --addr "$ADDR" --control-file "$CONTROL_FILE"
 fi
 if [ "$HOST_SENSES" -eq 1 ]; then
-  start_bg host-senses python3 "$ROOT/adapters/golem-senses.py" --addr "$ADDR"
+  SENSE_LIST="vitals,screen"
+  if [ "$HOST_SYSLOG" -eq 1 ]; then
+    SENSE_LIST="vitals,screen,syslog"
+  fi
+  start_bg host-senses python3 "$ROOT/adapters/golem-senses.py" --addr "$ADDR" --only "$SENSE_LIST" --screen-interval 15 --syslog-min-interval 10
 fi
 
 TUNNEL_URL=""

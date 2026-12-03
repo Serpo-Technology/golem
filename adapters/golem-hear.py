@@ -91,12 +91,12 @@ def send_audio(addr, wav_bytes, channel="hearing", ask="", lang=""):
     return send_req(addr, req)
 
 
-def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_interval=15.0):
+def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_interval=15.0, pause_sec=5.0):
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required on PATH for microphone capture")
     sysname = platform.system()
     last_sent_at = 0.0
-    print(f"golem-hear: listening on mic ({chunk_sec}s chunks, rms>={threshold}, cooldown={min_send_interval}s) -> {addr} (Ctrl-C to stop)", flush=True)
+    print(f"golem-hear: listening on mic ({chunk_sec}s chunks, pause={pause_sec}s, rms>={threshold}, cooldown={min_send_interval}s) -> {addr} (Ctrl-C to stop)", flush=True)
     with tempfile.TemporaryDirectory(prefix="golem-mic-") as tmp:
         wav_path = os.path.join(tmp, "chunk.wav")
         while True:
@@ -107,25 +107,30 @@ def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_inter
                 else:
                     cmd = ["ffmpeg", "-y", "-f", "alsa", "-i", device or "default",
                            "-t", str(chunk_sec), "-ac", "1", "-ar", "16000", "-f", "wav", wav_path]
-                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if res.returncode != 0 or not os.path.exists(wav_path):
-                    continue
-                rms = wav_rms(wav_path)
-                if rms < threshold:
-                    continue
-                now = time.time()
-                if last_sent_at > 0 and min_send_interval > 0 and (now - last_sent_at) < min_send_interval:
-                    continue
-                last_sent_at = now
-                with open(wav_path, "rb") as fh:
-                    wav_data = fh.read()
-                resp = send_audio(addr, wav_data, channel=channel, lang=lang)
-                if resp.get("say"):
-                    print(f"[mic rms={rms:.3f}] golem> {resp['say']}", flush=True)
+                res = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=chunk_sec + 6.0,
+                )
+                if res.returncode == 0 and os.path.exists(wav_path):
+                    rms = wav_rms(wav_path)
+                    now = time.time()
+                    if rms >= threshold and not (last_sent_at > 0 and min_send_interval > 0 and (now - last_sent_at) < min_send_interval):
+                        last_sent_at = now
+                        with open(wav_path, "rb") as fh:
+                            wav_data = fh.read()
+                        resp = send_audio(addr, wav_data, channel=channel, lang=lang)
+                        if resp.get("say"):
+                            print(f"[mic rms={rms:.3f}] golem> {resp['say']}", flush=True)
             except KeyboardInterrupt:
                 return
+            except subprocess.TimeoutExpired:
+                print("[mic] ffmpeg capture timed out; retrying after pause", file=sys.stderr, flush=True)
             except Exception as err:
                 print(f"[mic] error: {err}", file=sys.stderr, flush=True)
+            if pause_sec > 0:
+                time.sleep(pause_sec)
 
 
 def main():
@@ -135,6 +140,7 @@ def main():
     ap.add_argument("--mic", action="store_true", help="continuously stream RMS-gated mic chunks")
     ap.add_argument("--channel", default="", help="sensory channel (default: hearing or hearing:mic)")
     ap.add_argument("--chunk-sec", type=float, default=2.0, help="mic capture chunk length in seconds")
+    ap.add_argument("--pause", type=float, default=5.0, help="seconds to sleep between mic capture chunks")
     ap.add_argument("--threshold", type=float, default=0.015, help="minimum RMS loudness to send mic chunk")
     ap.add_argument("--min-send-interval", type=float, default=15.0, help="minimum seconds between sent mic chunks")
     ap.add_argument("--device", default="0", help="audio input device index/name")
@@ -149,7 +155,7 @@ def main():
     elif args.mic:
         ch = args.channel or "hearing:mic"
         run_mic(args.addr, ch, args.chunk_sec, args.threshold, args.device,
-                lang=args.lang, min_send_interval=args.min_send_interval)
+                lang=args.lang, min_send_interval=args.min_send_interval, pause_sec=args.pause)
     else:
         ap.error("specify --file <path> or --mic")
 

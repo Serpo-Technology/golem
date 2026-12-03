@@ -113,14 +113,14 @@ def frontmost():
     return ""
 
 
-def screen_loop(addr):
+def screen_loop(addr, screen_interval=15.0):
     last = ""
     while True:
         name = frontmost()
         if name and name != last:
             last = name
             observe(addr, "screen", "frontmost app " + name)
-        time.sleep(5)
+        time.sleep(screen_interval)
 
 
 def syslog_cmd():
@@ -133,19 +133,55 @@ def syslog_cmd():
     return None
 
 
-def syslog_loop(addr):
+def should_emit_syslog(line, now, last_sent_at, recent_lines, min_interval=10.0, dedup_window=60.0):
+    clean = (line or "").strip()
+    if not clean or clean.startswith(("Filtering the log data", "Timestamp")):
+        return False, clean
+    if min_interval > 0 and last_sent_at > 0 and (now - last_sent_at) < min_interval:
+        return False, clean
+    # Normalize leading timestamp token when present so identical repeating errors dedup.
+    key = clean[:160]
+    prev = recent_lines.get(key)
+    if prev is not None and (now - prev) < dedup_window:
+        return False, clean
+    recent_lines[key] = now
+    if len(recent_lines) > 256:
+        cutoff = now - dedup_window
+        for k in [kk for kk, ts in recent_lines.items() if ts < cutoff]:
+            del recent_lines[k]
+    return True, clean
+
+
+def syslog_loop(addr, syslog_min_interval=10.0):
     cmd = syslog_cmd()
     if not cmd:
         return
+    last_sent_at = 0.0
+    recent_lines = {}
     while True:
+        proc = None
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+            for line in proc.stdout:
+                now = time.time()
+                ok, clean = should_emit_syslog(
+                    line, now, last_sent_at, recent_lines, min_interval=syslog_min_interval,
+                )
+                if ok:
+                    last_sent_at = now
+                    observe(addr, "syslog", clean[:240])
         except OSError:
             return
-        for line in proc.stdout:
-            line = line.strip()
-            if line and not line.startswith(("Filtering the log data", "Timestamp")):
-                observe(addr, "syslog", line[:240])
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
         time.sleep(5)
 
 
@@ -154,14 +190,22 @@ def main():
     ap.add_argument("--addr", default="127.0.0.1:7777", help="brain TCP address")
     ap.add_argument("--only", default="vitals,screen,syslog",
                     help="comma-separated subset of senses to feed")
+    ap.add_argument("--screen-interval", type=float, default=15.0,
+                    help="seconds between frontmost app checks")
+    ap.add_argument("--syslog-min-interval", type=float, default=10.0,
+                    help="minimum seconds between sent syslog error lines")
     args = ap.parse_args()
     want = {s.strip() for s in args.only.split(",") if s.strip()}
-    loops = {"vitals": vitals_loop, "screen": screen_loop, "syslog": syslog_loop}
-    threads = [threading.Thread(target=loops[s], args=(args.addr,), daemon=True)
-               for s in want if s in loops]
+    threads = []
+    if "vitals" in want:
+        threads.append(threading.Thread(target=vitals_loop, args=(args.addr,), daemon=True))
+    if "screen" in want:
+        threads.append(threading.Thread(target=screen_loop, args=(args.addr, args.screen_interval), daemon=True))
+    if "syslog" in want:
+        threads.append(threading.Thread(target=syslog_loop, args=(args.addr, args.syslog_min_interval), daemon=True))
     for t in threads:
         t.start()
-    print("feeding host senses to", args.addr, "::", ", ".join(sorted(want)))
+    print("feeding host senses to", args.addr, "::", ", ".join(sorted(want)), flush=True)
     try:
         while True:
             time.sleep(3600)
