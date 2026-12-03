@@ -427,6 +427,10 @@ type seeOutcome struct {
 // cross-frame motion events, temporal successor links across video/camera
 // frames, and optional host-transduced screen text.
 func (d *Daemon) seeFrame(channel string, data []byte, lang, screenText string) (seeOutcome, bool) {
+	return d.seeFrameWithStorage(channel, data, lang, screenText, true)
+}
+
+func (d *Daemon) seeFrameWithStorage(channel string, data []byte, lang, screenText string, saveMedia bool) (seeOutcome, bool) {
 	ch := strings.TrimSpace(channel)
 	if ch == "" {
 		ch = "vision"
@@ -456,7 +460,7 @@ func (d *Daemon) seeFrame(channel string, data []byte, lang, screenText string) 
 		fragID:  res.FragmentID,
 		at:      now,
 	}
-	if d.media != nil {
+	if d.media != nil && saveMedia {
 		if hash, err := d.media.Put(data); err != nil {
 			fmt.Fprintf(d.out, "media store error: %v\n", err)
 		} else if err := d.store.SetMedia(res.FragmentID, hash, mime); err != nil {

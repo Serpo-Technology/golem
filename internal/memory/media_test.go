@@ -60,3 +60,44 @@ func TestMediaReferenceOnFragment(t *testing.T) {
 		t.Fatal("a moment with no media should report none")
 	}
 }
+
+func TestMediaStoreEnforcesFileAndTotalLimits(t *testing.T) {
+	dir := t.TempDir()
+	m, err := OpenMediaStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetLimits(40, 60)
+
+	if _, err := m.Put(make([]byte, 50)); err == nil {
+		t.Fatal("expected oversized blob to be rejected by maxFileBytes")
+	}
+
+	b1 := []byte("first-blob-24-bytes-long")
+	b2 := []byte("second-blob-24-byte-data")
+	b3 := []byte("third-blob-24-bytes-data")
+	h1, err := m.Put(b1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	_ = os.Chtimes(m.Path(h1), old, old)
+
+	h2, err := m.Put(b2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid := time.Now().Add(-1 * time.Minute)
+	_ = os.Chtimes(m.Path(h2), mid, mid)
+
+	h3, err := m.Put(b3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Has(h1) {
+		t.Fatal("oldest blob should be evicted once total exceeds maxTotalBytes")
+	}
+	if !m.Has(h2) || !m.Has(h3) {
+		t.Fatal("newer blobs within maxTotalBytes budget should remain")
+	}
+}

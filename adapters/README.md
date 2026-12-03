@@ -74,14 +74,14 @@ python3 adapters/golem-speak.py
 # the host's senses: feed this machine's load, logs, and active window in
 python3 adapters/golem-senses.py
 
-# vision (image, video keyframes + audio, screen, or camera)
+# vision (snapshots: image/video/--once, or continuous buffer-only streams)
 python3 adapters/golem-vision.py --mode video clip.mp4 --ask "what happened?"
-python3 adapters/golem-vision.py --mode screen --interval 4
-python3 adapters/golem-vision.py --mode camera --interval 2
+python3 adapters/golem-vision.py --mode screen --fps 0.5 --buffer-mb 8
+python3 adapters/golem-vision.py --mode camera --fps 1.0 --buffer-mb 8
 
-# hearing (audio file, video audio track, or RMS-gated microphone)
+# hearing (file snapshot, or continuous PCM stream in bounded RAM ring buffer)
 python3 adapters/golem-hear.py --file bell.wav
-python3 adapters/golem-hear.py --mic --chunk-sec 2.0
+python3 adapters/golem-hear.py --mic --chunk-sec 2.0 --buffer-mb 4
 
 # automated external peer / teacher (reactive + active multi-backend)
 python3 adapters/golem-peer.py --addr 127.0.0.1:7788 --source ai-peer --backend ollama --model llama3.2 --active
@@ -121,13 +121,18 @@ phone access:
   replies via TTS, and pause/nudge or reconfigure the AI peer through the
   shared `--control-file`.
 - **`golem-live.sh`** builds or finds the host `golem` CLI, verifies `golem-brain`
-  reachability, launches `golem-webchat.py`, `golem-peer.py`, optional host
-  camera/mic/speaker/vitals adapters (`--host-all`), optional idle-sleep
+  reachability, launches `golem-webchat.py`, `golem-peer.py`, continuous host
+  camera/mic/speaker/vitals adapters (`--host-all`, plus `--no-speak` if needed),
+  bounded rotating logs (`--max-log-mb`, default `4` MB), optional idle-sleep
   prevention (`--caffeinate`), and an optional Cloudflare Tunnel (`--tunnel` or
-  `--tunnel-token`). Keep `golem-webchat.py` bound to `127.0.0.1` and share only
-  the random token stored in `~/.golem/webchat.token` (`0600`). Use the **Stop**
-  button or **Voice & Speech** controls in the web UI (or `golem voice off`) to
-  silence GOLEM immediately on both your phone and Mac.
+  `--tunnel-token`). Continuous camera/screen/mic streams run **buffer-only by
+  default** (`--buffer-only`, pruned RAM ring buffer + `ephemeral: true` on the
+  wire so raw stream frames never pile up on disk while GOLEM's symbolic
+  memories persist; pass `--save-media` to retain raw stream blobs up to the
+  brain's bounded media cap). Keep `golem-webchat.py` bound to `127.0.0.1` and
+  share only the random token stored in `~/.golem/webchat.token` (`0600`). Use
+  the **Voice: ON/OFF** or **Stop** buttons in the web UI (or `golem voice off`)
+  to silence GOLEM on both your phone and Mac.
 
 ## Eyes: showing GOLEM a real image
 

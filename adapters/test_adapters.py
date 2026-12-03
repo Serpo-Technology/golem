@@ -29,6 +29,7 @@ peer_mod = load_module("golem_peer", "golem-peer.py")
 web_mod = load_module("golem_webchat", "golem-webchat.py")
 speak_mod = load_module("golem_speak", "golem-speak.py")
 vision_mod = load_module("golem_vision", "golem-vision.py")
+hear_mod = load_module("golem_hear", "golem-hear.py")
 senses_mod = load_module("golem_senses", "golem-senses.py")
 
 
@@ -509,6 +510,52 @@ class SensesThrottleTests(unittest.TestCase):
         # Distinct line after min_interval -> allowed.
         ok, _ = senses_mod.should_emit_syslog("E other error", 25.0, 10.0, recent, min_interval=10.0, dedup_window=60.0)
         self.assertTrue(ok)
+
+
+class ContinuousStreamBufferTests(unittest.TestCase):
+    def test_vision_ring_buffer_png_and_rgb_gating(self):
+        ring = vision_mod.BoundedRingBuffer(max_bytes=20, ttl_sec=5.0)
+        ring.append(b"12345678", now=10.0)
+        ring.append(b"abcdefgh", now=12.0)
+        ring.append(b"ijklmnop", now=13.0)
+        self.assertLessEqual(ring.total_bytes, 20)
+        self.assertEqual(len(ring), 2)
+        ring.prune(now=17.5)  # cutoff=12.5 drops t=12.0
+        self.assertEqual(len(ring), 1)
+
+        rgb = bytes([20, 80, 140] * (4 * 4))
+        png = vision_mod.encode_rgb_png(4, 4, rgb)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        dark = bytes([2] * (8 * 8 * 3))
+        frame_a = bytes([100] * (8 * 8 * 3))
+        frame_noisy = bytes([104] * (8 * 8 * 3))
+        frame_diff = bytes([160] * (8 * 8 * 3))
+
+        self.assertEqual(vision_mod.should_send_rgb_frame("camera", dark, b"", 0.0, 10.0), (False, "dark"))
+        self.assertEqual(vision_mod.should_send_rgb_frame("camera", frame_a, b"", 0.0, 10.0), (True, "changed"))
+        self.assertEqual(vision_mod.should_send_rgb_frame("camera", frame_noisy, frame_a, 10.0, 50.0, change_threshold=16.0), (False, "static"))
+        self.assertEqual(vision_mod.should_send_rgb_frame("camera", frame_diff, frame_a, 10.0, 20.0, change_threshold=16.0, min_send_interval=30.0), (False, "cooldown"))
+        self.assertEqual(vision_mod.should_send_rgb_frame("camera", frame_diff, frame_a, 10.0, 45.0, change_threshold=16.0, min_send_interval=30.0), (True, "changed"))
+
+    def test_hearing_pcm_rms_wav_and_ring_buffer(self):
+        ring = hear_mod.BoundedRingBuffer(max_bytes=100, ttl_sec=10.0)
+        ring.append(b"a" * 60, now=1.0)
+        ring.append(b"b" * 60, now=2.0)
+        self.assertEqual(len(ring), 1)
+        self.assertEqual(ring.total_bytes, 60)
+
+        silence = struct.pack("<20h", *([0] * 20))
+        tone = struct.pack("<20h", *([12000, -12000] * 10))
+        self.assertAlmostEqual(hear_mod.pcm_rms(silence), 0.0, places=5)
+        self.assertGreater(hear_mod.pcm_rms(tone), 0.25)
+
+        wav_bytes = hear_mod.pcm_to_wav_bytes(tone, sample_rate=16000)
+        self.assertTrue(wav_bytes.startswith(b"RIFF"))
+        with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+            self.assertEqual(w.getframerate(), 16000)
+            self.assertEqual(w.getnchannels(), 1)
+            self.assertEqual(w.getnframes(), 20)
 
 
 if __name__ == "__main__":

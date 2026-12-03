@@ -111,6 +111,10 @@ func (d *Daemon) attachAcousticFeatures(fragmentID uint64, desc AcousticDescript
 // stores the perceived sound moment + features + content-addressed audio bytes,
 // and recognizes familiar sounds by acoustic feature prototype resemblance.
 func (d *Daemon) hearClip(channel string, data []byte, mime, lang string) (hearOutcome, error) {
+	return d.hearClipWithStorage(channel, data, mime, lang, true)
+}
+
+func (d *Daemon) hearClipWithStorage(channel string, data []byte, mime, lang string, saveMedia bool) (hearOutcome, error) {
 	samples, sr, err := DecodeWAV(data)
 	if err != nil {
 		return hearOutcome{}, err
@@ -130,7 +134,7 @@ func (d *Daemon) hearClip(channel string, data []byte, mime, lang string) (hearO
 		return hearOutcome{}, fmt.Errorf("the sound could not be stored")
 	}
 	d.attachAcousticFeatures(res.FragmentID, desc)
-	if d.media != nil {
+	if d.media != nil && saveMedia {
 		if hash, err := d.media.Put(data); err != nil {
 			fmt.Fprintf(d.out, "media store error: %v\n", err)
 		} else if err := d.store.SetMedia(res.FragmentID, hash, mime); err != nil {
@@ -298,7 +302,8 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 					ch = "hearing"
 				}
 			}
-			out, err := d.hearClip(ch, p.Data, p.Mime, req.Lang)
+			saveMedia := !req.Ephemeral && !p.Ephemeral
+			out, err := d.hearClipWithStorage(ch, p.Data, p.Mime, req.Lang, saveMedia)
 			if err != nil {
 				return nil, "", 0, err
 			}
@@ -319,7 +324,8 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 					ch = req.Channel
 				}
 			}
-			out, ok := d.seeFrame(ch, p.Data, req.Lang, p.Caption)
+			saveMedia := !req.Ephemeral && !p.Ephemeral
+			out, ok := d.seeFrameWithStorage(ch, p.Data, req.Lang, p.Caption, saveMedia)
 			if !ok {
 				return nil, "", 0, fmt.Errorf("the image could not be made out")
 			}

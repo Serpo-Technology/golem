@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +11,7 @@ import (
 
 	"golem/internal/config"
 	"golem/internal/events"
+	"golem/internal/memory"
 	"golem/wire"
 )
 
@@ -105,5 +109,63 @@ func TestVoiceChannelsSeparateSpeechThoughtAndPercept(t *testing.T) {
 	}
 	if !strings.Contains(s, `"channel":"percept"`) || !strings.Contains(s, `"tpl":"I see a tall gray form."`) {
 		t.Fatalf("expected ambient percept tagged with channel percept, got:\n%s", s)
+	}
+}
+
+func makeTestWAV(samples []int16, sampleRate int) []byte {
+	var buf bytes.Buffer
+	dataSize := uint32(len(samples) * 2)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36)+dataSize)
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, dataSize)
+	_ = binary.Write(&buf, binary.LittleEndian, samples)
+	return buf.Bytes()
+}
+
+func TestEphemeralSeeAndHearSkipDiskMediaWrite(t *testing.T) {
+	d, s := testDaemon(t)
+	d.home = t.TempDir()
+	ms, err := memory.OpenMediaStore(d.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.media = ms
+
+	pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeRes, ok := d.seeFrameWithStorage("vision:camera", pngBytes, "en", "", false)
+	if !ok || seeRes.FragID == 0 {
+		t.Fatalf("expected ephemeral seeFrameWithStorage to encode fragment, got ok=%v frag=%d", ok, seeRes.FragID)
+	}
+	if _, _, has := s.Media(seeRes.FragID); has {
+		t.Fatal("ephemeral vision frame should not record disk media reference")
+	}
+
+	wavBytes := makeTestWAV(make([]int16, 800), 16000)
+	hearRes, err := d.hearClipWithStorage("hearing:mic", wavBytes, "audio/wav", "en", false)
+	if err != nil || hearRes.FragID == 0 {
+		t.Fatalf("expected ephemeral hearClipWithStorage to encode fragment: frag=%d err=%v", hearRes.FragID, err)
+	}
+	if _, _, has := s.Media(hearRes.FragID); has {
+		t.Fatal("ephemeral hearing clip should not record disk media reference")
+	}
+
+	entries, err := os.ReadDir(filepath.Join(d.home, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 media files written to disk for ephemeral stream percepts, got %d", len(entries))
 	}
 }

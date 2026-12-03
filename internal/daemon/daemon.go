@@ -2832,7 +2832,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		// A captioned percept keeps the raw bytes it was distilled from in the
 		// content-addressed store and references them from the moment, so a
 		// transducer can look again; the brain still reasons only over Content.
-		if len(req.Media) > 0 && d.media != nil && res.FragmentID != 0 {
+		if len(req.Media) > 0 && d.media != nil && res.FragmentID != 0 && !req.Ephemeral {
 			if hash, err := d.media.Put(req.Media); err != nil {
 				fmt.Fprintf(d.out, "media store error: %v\n", err)
 			} else if err := d.store.SetMedia(res.FragmentID, hash, req.Mime); err != nil {
@@ -2911,7 +2911,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if len(req.Media) == 0 {
 			return wire.Response{Error: "hear needs audio bytes (wav)"}, false, false
 		}
-		out, err := d.hearClip(req.Channel, req.Media, req.Mime, req.Lang)
+		out, err := d.hearClipWithStorage(req.Channel, req.Media, req.Mime, req.Lang, !req.Ephemeral)
 		if err != nil {
 			return wire.Response{Error: err.Error()}, false, false
 		}

@@ -66,6 +66,9 @@ type Request struct {
 	// brain still reasons only over Content, the caption. Mime is the type hint.
 	Media []byte `json:"media,omitempty"`
 	Mime  string `json:"mime,omitempty"`
+	// Ephemeral marks continuous stream percepts whose descriptors and
+	// memories should be encoded without writing raw media bytes to disk.
+	Ephemeral bool `json:"ephemeral,omitempty"`
 	// Frames carries one or more media parts for multimodal turns (an image,
 	// video keyframes plus audio track, or audio clip alongside a chat message).
 	Frames []MediaPart `json:"frames,omitempty"`
@@ -73,11 +76,12 @@ type Request struct {
 
 // MediaPart is one visual or audio attachment on a multimodal request.
 type MediaPart struct {
-	Kind    string `json:"kind,omitempty"`    // "image" or "audio" (inferred from Mime if empty)
-	Channel string `json:"channel,omitempty"` // optional override ("vision:camera", "vision:screen", "vision:video", "hearing:mic", "hearing:video")
-	Mime    string `json:"mime,omitempty"`
-	Data    []byte `json:"data,omitempty"`
-	Caption string `json:"caption,omitempty"` // optional host-transduced screen/accessibility text
+	Kind      string `json:"kind,omitempty"`    // "image" or "audio" (inferred from Mime if empty)
+	Channel   string `json:"channel,omitempty"` // optional override ("vision:camera", "vision:screen", "vision:video", "hearing:mic", "hearing:video")
+	Mime      string `json:"mime,omitempty"`
+	Data      []byte `json:"data,omitempty"`
+	Caption   string `json:"caption,omitempty"` // optional host-transduced screen/accessibility text
+	Ephemeral bool   `json:"ephemeral,omitempty"`
 }
 
 // SenseInfo is the wire form of one registered sense in the daemon's Sense registry.

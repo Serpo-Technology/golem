@@ -23,6 +23,8 @@ HOST_SPEAK=0
 NO_SPEAK=0
 HOST_SENSES=0
 HOST_SYSLOG=0
+SAVE_MEDIA=0
+MAX_LOG_MB="${GOLEM_MAX_LOG_MB:-4}"
 CAFFEINATE=0
 TUNNEL=0
 TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
@@ -41,14 +43,16 @@ Options:
   --topic TEXT            Optional steering topic for active peer turns
   --interval SEC          Seconds between active peer turns (default: 120)
   --no-peer               Run without golem-peer.py
-  --host-camera           Stream Mac camera frames via golem-vision.py
-  --host-screen           Stream Mac desktop frames via golem-vision.py
-  --host-mic              Stream Mac microphone clips via golem-hear.py
+  --host-camera           Stream continuous Mac camera frames via golem-vision.py
+  --host-screen           Stream continuous Mac desktop frames via golem-vision.py
+  --host-mic              Stream continuous Mac mic audio via golem-hear.py
   --host-speak            Speak GOLEM replies on Mac via golem-speak.py
   --no-speak              Disable host Mac speaker even when --host-all is set
   --host-senses           Feed Mac vitals + frontmost app via golem-senses.py
   --host-syslog           Also include throttled macOS error log stream in host-senses
   --host-all              Enable camera, mic, speaker, and host vitals/app senses
+  --save-media            Persist continuous stream camera/mic media on disk (default: buffer-only)
+  --max-log-mb MB         Max size in MB per adapter log before rotating (default: 4)
   --caffeinate            Keep macOS awake during idle periods (allows display sleep)
   --tunnel                Start cloudflared Quick Tunnel for HTTPS phone access
   --tunnel-token TOKEN    Run a named Cloudflare Tunnel with the given token
@@ -83,6 +87,8 @@ while [ "$#" -gt 0 ]; do
       HOST_SENSES=1
       shift
       ;;
+    --save-media) SAVE_MEDIA=1; shift ;;
+    --max-log-mb) MAX_LOG_MB="$2"; shift 2 ;;
     --caffeinate) CAFFEINATE=1; shift ;;
     --tunnel) TUNNEL=1; shift ;;
     --tunnel-token) TUNNEL=1; TUNNEL_TOKEN="$2"; shift 2 ;;
@@ -143,13 +149,40 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
+MAX_LOG_BYTES=$((MAX_LOG_MB * 1024 * 1024))
+
+rotate_log_sink() {
+  python3 -u -c '
+import os, sys
+path, cap = sys.argv[1], int(sys.argv[2])
+sz = os.path.getsize(path) if os.path.exists(path) else 0
+f = open(path, "ab", buffering=0)
+try:
+    for line in sys.stdin.buffer:
+        if cap > 0 and sz + len(line) > cap:
+            f.close()
+            bak = path + ".1"
+            if os.path.exists(bak):
+                os.remove(bak)
+            if os.path.exists(path):
+                os.replace(path, bak)
+            f = open(path, "ab", buffering=0)
+            sz = 0
+        f.write(line)
+        sz += len(line)
+finally:
+    f.close()
+' "$1" "$MAX_LOG_BYTES"
+}
+
 start_bg() {
   local name="$1"
   shift
-  "$@" > "$LOG_DIR/${name}.log" 2>&1 &
+  local logfile="$LOG_DIR/${name}.log"
+  "$@" > >(rotate_log_sink "$logfile") 2>&1 &
   local pid=$!
   PIDS+=("$pid")
-  echo "  started $name (pid $pid, log $LOG_DIR/${name}.log)"
+  echo "  started $name (pid $pid, log $logfile, cap ${MAX_LOG_MB}MB)"
 }
 
 echo "Starting GOLEM live services (brain=$ADDR)..."
@@ -187,14 +220,19 @@ if [ "$RUN_PEER" -eq 1 ]; then
   start_bg peer "${PEER_ARGS[@]}"
 fi
 
+STREAM_MEDIA_FLAG="--buffer-only"
+if [ "$SAVE_MEDIA" -eq 1 ]; then
+  STREAM_MEDIA_FLAG="--save-media"
+fi
+
 if [ "$HOST_CAMERA" -eq 1 ]; then
-  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --interval 12 --change-threshold 18 --min-send-interval 45
+  start_bg vision-cam python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode camera --fps 1.0 --change-threshold 16 --min-send-interval 30 --buffer-mb 8 --buffer-ttl 60 "$STREAM_MEDIA_FLAG"
 fi
 if [ "$HOST_SCREEN" -eq 1 ]; then
-  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --interval 15 --change-threshold 6 --min-send-interval 45
+  start_bg vision-screen python3 "$ROOT/adapters/golem-vision.py" --addr "$ADDR" --mode screen --fps 0.5 --change-threshold 6 --min-send-interval 30 --buffer-mb 8 --buffer-ttl 60 "$STREAM_MEDIA_FLAG"
 fi
 if [ "$HOST_MIC" -eq 1 ]; then
-  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.0 --pause 5.0 --min-send-interval 15 --channel hearing:mic
+  start_bg hearing-mic python3 "$ROOT/adapters/golem-hear.py" --addr "$ADDR" --mic --chunk-sec 2.0 --min-send-interval 15 --buffer-mb 4 --buffer-ttl 60 "$STREAM_MEDIA_FLAG" --channel hearing:mic
 fi
 if [ "$HOST_SPEAK" -eq 1 ]; then
   start_bg speak python3 "$ROOT/adapters/golem-speak.py" --addr "$ADDR" --control-file "$CONTROL_FILE"
