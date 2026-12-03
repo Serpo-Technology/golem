@@ -254,9 +254,10 @@ if [ "$TUNNEL" -eq 1 ]; then
   if [ -n "$TUNNEL_TOKEN" ]; then
     start_bg cloudflared cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN"
   else
+    : > "$LOG_DIR/cloudflared.log"
     start_bg cloudflared cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${WEB_PORT}"
     for _ in $(seq 1 30); do
-      TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$LOG_DIR/cloudflared.log" 2>/dev/null | head -n 1 || true)"
+      TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$LOG_DIR/cloudflared.log" 2>/dev/null | tail -n 1 || true)"
       if [ -n "$TUNNEL_URL" ]; then
         break
       fi
