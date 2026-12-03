@@ -28,8 +28,16 @@ func sensoryFeatureScale(name string) float64 {
 		return 0.45
 	case strings.HasPrefix(name, "vis:edge:"):
 		return 0.55
-	case strings.HasPrefix(name, "aud:loudness:"):
-		return 0.40
+	case strings.HasPrefix(name, "vis:chroma:"), strings.HasPrefix(name, "vis:fill:"), strings.HasPrefix(name, "vis:aspect:"):
+		return 0.90
+	case strings.HasPrefix(name, "vis:color:"), strings.HasPrefix(name, "vis:hue:"), strings.HasPrefix(name, "vis:shape:"):
+		return 1.10
+	case strings.HasPrefix(name, "aud:loudness:"), strings.HasPrefix(name, "aud:dur:"):
+		return 0.35
+	case strings.HasPrefix(name, "aud:band:"), strings.HasPrefix(name, "aud:pitch:"),
+		strings.HasPrefix(name, "aud:envelope:"), strings.HasPrefix(name, "aud:zcr:"),
+		strings.HasPrefix(name, "aud:crest:"), strings.HasPrefix(name, "aud:harm:"):
+		return 1.05
 	default:
 		return 1.0
 	}
@@ -132,26 +140,42 @@ func (d *Daemon) reinforceSensoryFeatures(conceptID uint64, prefix string, feats
 	}
 }
 
+type sensoryMatch struct {
+	Frag   *memory.Fragment
+	Score  float64
+	Shared int
+}
+
 // recognizeByFeatures matches a query's interpretable feature map against all
 // grounded concepts holding RelFeature edges under prefix ("vis:" or "aud:")
 // using IDF-weighted normalized cosine similarity.
 func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID uint64, prefix string, minCosine float64) (*memory.Fragment, float64) {
-	if len(queryFeats) == 0 {
+	matches := d.recognizeTopKByFeatures(queryFeats, excludeID, prefix, minCosine, 1)
+	if len(matches) == 0 {
 		return nil, 0
 	}
+	return matches[0].Frag, matches[0].Score
+}
+
+// recognizeTopKByFeatures ranks the top-k grounded concepts matching queryFeats
+// under prefix ("vis:" or "aud:") by IDF-weighted normalized cosine similarity.
+func (d *Daemon) recognizeTopKByFeatures(queryFeats map[string]float64, excludeID uint64, prefix string, minCosine float64, k int) []sensoryMatch {
+	if len(queryFeats) == 0 || k <= 0 {
+		return nil
+	}
 	names := make([]string, 0, len(queryFeats))
-	for k := range queryFeats {
-		if strings.HasPrefix(k, prefix) {
-			names = append(names, k)
+	for name := range queryFeats {
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
-		return nil, 0
+		return nil
 	}
 	sort.Strings(names)
 	nodes, err := d.store.FeatureNodesByName(names, time.Now())
 	if err != nil || len(nodes) == 0 {
-		return nil, 0
+		return nil
 	}
 	qIDs := make([]uint64, 0, len(nodes))
 	qNameByID := make(map[uint64]string, len(nodes))
@@ -162,11 +186,11 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 		}
 	}
 	if len(qIDs) == 0 {
-		return nil, 0
+		return nil
 	}
 	inEdges, err := d.store.LinksToRel(qIDs, memory.RelFeature)
 	if err != nil || len(inEdges) == 0 {
-		return nil, 0
+		return nil
 	}
 
 	// Count candidate matches and document frequency per query feature.
@@ -189,11 +213,11 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 		}
 	}
 	if len(candIDs) == 0 {
-		return nil, 0
+		return nil
 	}
 	frags, err := d.store.FragmentsByIDs(candIDs)
 	if err != nil || len(frags) == 0 {
-		return nil, 0
+		return nil
 	}
 	validCands := make([]*memory.Fragment, 0, len(frags))
 	validIDs := make([]uint64, 0, len(frags))
@@ -205,14 +229,14 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 		validIDs = append(validIDs, f.ID)
 	}
 	if len(validCands) == 0 {
-		return nil, 0
+		return nil
 	}
 
 	// Fetch all RelFeature edges of the surviving candidate concepts to compute
 	// true normalized cosine similarity (never biased toward high-fan-out nodes).
 	allCandEdges, err := d.store.LinksFromRel(validIDs, memory.RelFeature)
 	if err != nil || len(allCandEdges) == 0 {
-		return nil, 0
+		return nil
 	}
 	allFIDsSet := map[uint64]bool{}
 	for _, e := range allCandEdges {
@@ -224,7 +248,7 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 	}
 	fFrags, err := d.store.FragmentsByIDs(allFIDs)
 	if err != nil {
-		return nil, 0
+		return nil
 	}
 	fNameByID := make(map[uint64]string, len(fFrags))
 	for _, f := range fFrags {
@@ -259,7 +283,7 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 		qNormSq += qw * qw
 	}
 	if qNormSq <= 0 {
-		return nil, 0
+		return nil
 	}
 	qNorm := math.Sqrt(qNormSq)
 
@@ -271,9 +295,7 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 		}
 	}
 
-	var best *memory.Fragment
-	bestScore := 0.0
-	bestShared := 0
+	var ranked []sensoryMatch
 	for _, c := range validCands {
 		edges := edgesByCand[c.ID]
 		if len(edges) == 0 {
@@ -295,14 +317,34 @@ func (d *Daemon) recognizeByFeatures(queryFeats map[string]float64, excludeID ui
 			continue
 		}
 		cos := dot / (qNorm * math.Sqrt(cNormSq))
-		if cos >= minCosine && (best == nil || cos > bestScore+1e-6 ||
-			(math.Abs(cos-bestScore) <= 1e-6 && (shared > bestShared || (shared == bestShared && c.ID > best.ID)))) {
-			best = c
-			bestScore = cos
-			bestShared = shared
+		if cos >= minCosine {
+			ranked = append(ranked, sensoryMatch{Frag: c, Score: cos, Shared: shared})
 		}
 	}
-	return best, bestScore
+	sort.Slice(ranked, func(i, j int) bool {
+		if math.Abs(ranked[i].Score-ranked[j].Score) > 1e-6 {
+			return ranked[i].Score > ranked[j].Score
+		}
+		if ranked[i].Shared != ranked[j].Shared {
+			return ranked[i].Shared > ranked[j].Shared
+		}
+		return ranked[i].Frag.ID > ranked[j].Frag.ID
+	})
+	if len(ranked) > k {
+		ranked = ranked[:k]
+	}
+	return ranked
+}
+
+// recognizeVisualTopK ranks the top-k visual prototype matches for s.
+func (d *Daemon) recognizeVisualTopK(s sighting, excludeID uint64, k int) []sensoryMatch {
+	feats := intrinsicVisualFeatures(s.visualFeatureWeights())
+	return d.recognizeTopKByFeatures(feats, excludeID, "vis:", sensoryCosineMin, k)
+}
+
+// recognizeAudioTopK ranks the top-k acoustic prototype matches for desc.
+func (d *Daemon) recognizeAudioTopK(desc AcousticDescriptors, excludeID uint64, k int) []sensoryMatch {
+	return d.recognizeTopKByFeatures(desc.featureWeights(), excludeID, "aud:", sensoryCosineMin, k)
 }
 
 // recognizeVisual matches a seen image against grounded concepts using

@@ -248,3 +248,144 @@ func TestDirectAnswerUnchangedByDerivedStore(t *testing.T) {
 		t.Fatalf("the derived store must not change the direct answer: without=%q with=%q", without, with)
 	}
 }
+
+func TestReverifyDerivedMatchesUncachedLiveVerification(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+
+	encodeCat := func(name string) *memory.Fragment {
+		t.Helper()
+		c := &memory.Fragment{
+			Kind: memory.KindConcept, Channel: "concept", Content: name,
+			Template: "abs:en:" + name, Category: "noun", Limbic: d.chem.Snapshot(), Time: now,
+		}
+		if _, err := s.Encode(c); err != nil {
+			t.Fatal(err)
+		}
+		w, _, err := s.WordNode(name, "en", d.chem.Snapshot(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(w.ID, c.ID, memory.RelNames, 0.8); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	dog := groundNoun(t, d, "dog")
+	cat := groundNoun(t, d, "cat")
+	mouse := groundNoun(t, d, "mouse")
+	rabbit := groundNoun(t, d, "rabbit")
+	carrot := groundNoun(t, d, "carrot")
+	leaf := groundNoun(t, d, "leaf")
+	tree := groundNoun(t, d, "tree")
+	forest := groundNoun(t, d, "forest")
+	animal := encodeCat("animal")
+	food := encodeCat("food")
+
+	if err := s.SetLinkRel(animal.ID, cat.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLinkRel(animal.ID, rabbit.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLinkRel(food.ID, carrot.ID, memory.RelGrounds, 0.8); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid propositions across all derivation shapes.
+	say(t, d, "the dog chased the cat")
+	say(t, d, "the cat chased the mouse")
+	say(t, d, "the rabbit ate the carrot")
+	say(t, d, "the cat outranked the dog")
+	say(t, d, "the dog outranked the mouse")
+	say(t, d, "outrank is transitive")
+	say(t, d, "the cat matched the dog")
+	say(t, d, "match is symmetric")
+	say(t, d, "the leaf is on the tree")
+	say(t, d, "the tree is in the forest")
+
+	// Derive valid facts cleanly via deriveFirmAbout, plus explicitly test
+	// agent-category and both-category derived rows supported by soundlyDerivesFirm.
+	for _, topic := range []*memory.Fragment{dog, cat, leaf} {
+		d.deriveFirmAbout(topic, deriveCapPerNight)
+	}
+	eatRel := "ate"
+	if rel := d.resolveRelationSurface("en", "ate"); rel != nil {
+		eatRel = rel.Content
+	}
+	for _, extra := range []memory.DerivedFact{
+		{Rel: "chase", Agent: animal.ID, Patient: mouse.ID, AgentGloss: "animal", PatGloss: "mouse", Kind: derivedCategorical},
+		{Rel: eatRel, Agent: animal.ID, Patient: food.ID, AgentGloss: "animal", PatGloss: "food", Kind: derivedCategorical},
+	} {
+		if err := s.SaveDerived(extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Add stale/invalid derived rows that must be dropped by reverifyDerived.
+	staleRows := []memory.DerivedFact{
+		{Rel: "chase", Agent: rabbit.ID, Patient: animal.ID, AgentGloss: "rabbit", PatGloss: "animal", Kind: derivedCategorical},
+		{Rel: "outrank", Agent: dog.ID, Patient: cat.ID, AgentGloss: "dog", PatGloss: "cat", Kind: derivedTransitive},
+		{Rel: "match", Agent: mouse.ID, Patient: cat.ID, AgentGloss: "mouse", PatGloss: "cat", Kind: derivedSymmetric},
+		{Rel: "in", Agent: dog.ID, Patient: forest.ID, AgentGloss: "dog", PatGloss: "forest", Kind: derivedContainment},
+		{Rel: "chase", Agent: dog.ID, Patient: food.ID, AgentGloss: "dog", PatGloss: "food", Kind: derivedCategorical},
+	}
+	for _, r := range staleRows {
+		if err := s.SaveDerived(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	facts, err := s.DerivedFacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) < 8 {
+		t.Fatalf("expected at least 8 derived facts before reverify, got %d", len(facts))
+	}
+
+	idx := d.newDeriveVerifyIndex(facts)
+	for _, f := range facts {
+		gotIdx := idx.derivesStill(f)
+		gotLive := d.derivesStill(f)
+		if gotIdx != gotLive {
+			t.Fatalf("deriveVerifyIndex mismatch on (%s, %s -> %s): idx=%v live=%v", f.Rel, f.AgentGloss, f.PatGloss, gotIdx, gotLive)
+		}
+	}
+
+	// Break one valid transitive link so we test retraction too.
+	say(t, d, "the dog did not outrank the mouse")
+
+	dropped := d.reverifyDerived()
+	if dropped != len(staleRows)+1 {
+		t.Fatalf("expected %d stale/retracted rows dropped, got %d", len(staleRows)+1, dropped)
+	}
+
+	// Every remaining fact must hold under uncached verification, and specific valid ones survive.
+	remaining, err := s.DerivedFacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range remaining {
+		if !d.derivesStill(f) {
+			t.Fatalf("remaining derived fact failed live verification: %+v", f)
+		}
+	}
+	for _, want := range []struct {
+		rel string
+		ag  uint64
+		pat uint64
+	}{
+		{"chase", dog.ID, animal.ID},
+		{"chase", animal.ID, mouse.ID},
+		{eatRel, animal.ID, food.ID},
+		{"match", dog.ID, cat.ID},
+		{"in", leaf.ID, forest.ID},
+	} {
+		if has, _ := s.HasDerived(want.rel, want.ag, want.pat); !has {
+			t.Errorf("expected valid derived fact (%s, %d -> %d) to survive", want.rel, want.ag, want.pat)
+		}
+	}
+	_ = tree
+}

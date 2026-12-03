@@ -38,7 +38,7 @@ var audioBandEdges = [9]float64{20, 80, 200, 500, 1200, 2500, 5000, 9000, 20000}
 
 const (
 	maxAudioDecodeSec   = 30
-	audioBandFeatureMin = 0.18
+	audioBandFeatureMin = 0.14
 )
 
 // DecodeWAV decodes a standard PCM (8/16/24/32-bit) or 32-bit IEEE float WAV
@@ -400,6 +400,36 @@ func (d AcousticDescriptors) featureWeights() map[string]float64 {
 	}
 	if d.EnvelopeBand != "" {
 		feats["aud:envelope:"+d.EnvelopeBand] = 0.8
+	}
+	if d.ZCR > 0 {
+		switch {
+		case d.ZCR < 0.04:
+			feats["aud:zcr:low"] = 0.8
+		case d.ZCR < 0.14:
+			feats["aud:zcr:mid"] = 0.8
+		default:
+			feats["aud:zcr:high"] = 0.8
+		}
+	}
+	if d.CrestFactor >= 4.5 {
+		feats["aud:crest:sharp"] = 0.8
+	} else if d.CrestFactor > 0 && d.CrestFactor < 2.5 {
+		feats["aud:crest:smooth"] = 0.75
+	}
+	switch {
+	case d.Harmonicity >= 0.80:
+		feats["aud:harm:pure"] = 0.85
+	case d.Harmonicity >= 0.45:
+		feats["aud:harm:rich"] = 0.8
+	case d.Harmonicity > 0 && d.Harmonicity < 0.28:
+		feats["aud:harm:noisy"] = 0.8
+	}
+	if d.DurationSec > 0 {
+		if d.DurationSec < 0.30 {
+			feats["aud:dur:brief"] = 0.7
+		} else if d.DurationSec >= 1.20 {
+			feats["aud:dur:long"] = 0.7
+		}
 	}
 	for i, name := range audioBandNames {
 		if w := d.Bands[i]; w >= audioBandFeatureMin {

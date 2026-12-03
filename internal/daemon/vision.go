@@ -348,12 +348,15 @@ const (
 // colour and the perceptual cell it falls in, the gross shape, and the codec, all plain
 // numbers so naming and learning can work over the same measurement.
 type sighting struct {
-	color   [3]float64
-	cell    string // the perceptual colour cell the measurement falls in, the key a learned word grounds to
-	shape   string
-	texture string // a coarse pattern: striped, spotted, patterned, or none
-	mime    string
-	cv      VisualDescriptors
+	color         [3]float64
+	cell          string // the perceptual colour cell the measurement falls in, the key a learned word grounds to
+	shape         string
+	texture       string // a coarse pattern: striped, spotted, patterned, or none
+	fill          float64
+	aspect        float64 // width / height of bounding box
+	uniformSwatch bool
+	mime          string
+	cv            VisualDescriptors
 }
 
 // measure reads an image into a sighting: the interpretable attributes worked out from
@@ -373,13 +376,14 @@ func (d *Daemon) measureChannel(channel string, data []byte) (sighting, bool) {
 		return sighting{}, false
 	}
 	bg := borderColor(px)
-	fg, box, fill := foreground(px, bg)
-	// A picture with no subject standing out from its ground (a flat swatch, a texture)
-	// is taken whole: its colour is the colour of the field.
-	if len(fg) == 0 {
-		fg, box, fill = allPixels(px)
-	}
+	fg, box, fill, uniformSwatch := foregroundAdaptive(px, bg)
 	c := meanColor(fg)
+	aspect := 1.0
+	bw := float64(box[2]-box[0]) + 1
+	bh := float64(box[3]-box[1]) + 1
+	if bw > 0 && bh > 0 {
+		aspect = bw / bh
+	}
 	prevLum := d.lastVisionLum
 	var prevRegions []VisualRegion
 	if tr, ok := d.visionTracks[channel]; ok {
@@ -390,11 +394,21 @@ func (d *Daemon) measureChannel(channel string, data []byte) (sighting, bool) {
 			prevRegions = tr.regions
 		}
 	}
-	cv := extractVisualDescriptors(px, fg, box, fill, bg, prevLum)
+	cv := extractVisualDescriptors(px, fg, box, fill, bg, uniformSwatch, prevLum)
 	if len(prevRegions) > 0 {
 		cv.MotionEvents = trackRegionMotion(prevRegions, cv.Regions)
 	}
-	return sighting{color: c, cell: d.classifyColour(c), shape: shapeWord(box, fill), texture: measureTexture(img), mime: "image/" + format, cv: cv}, true
+	return sighting{
+		color:         c,
+		cell:          d.classifyColour(c),
+		shape:         shapeWord(box, fill),
+		texture:       measureTexture(img),
+		fill:          fill,
+		aspect:        aspect,
+		uniformSwatch: uniformSwatch,
+		mime:          "image/" + format,
+		cv:            cv,
+	}, true
 }
 
 type seeOutcome struct {
@@ -498,10 +512,7 @@ func measureTexture(img image.Image) string {
 		return ""
 	}
 	bg := borderColor(fine)
-	fg, _, _ := foreground(fine, bg)
-	if len(fg) == 0 {
-		fg, _, _ = allPixels(fine)
-	}
+	fg, _, _, _ := foregroundAdaptive(fine, bg)
 	return textureWord(fg)
 }
 
@@ -677,8 +688,9 @@ type pixel struct {
 	r, g, b float64
 }
 
-// sampleGrid reduces an image to a small grid of colour samples, so colour and gross
-// shape are read at a steady cost whatever the image's true resolution.
+// sampleGrid reduces an image to a small grid of colour samples, averaging up
+// to a 2x2 sub-block per cell when the image is larger than the grid so sensor
+// noise averages down without blurring object edges.
 func sampleGrid(img image.Image, grid int) []pixel {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -692,19 +704,216 @@ func sampleGrid(img image.Image, grid int) []pixel {
 	if h < rows {
 		rows = h
 	}
+	cellW, cellH := w/cols, h/rows
+	subX, subY := 1, 1
+	if cellW >= 2 {
+		subX = 2
+	}
+	if cellH >= 2 {
+		subY = 2
+	}
+	subN := float64(subX * subY)
 	out := make([]pixel, 0, cols*rows)
 	for gy := 0; gy < rows; gy++ {
 		for gx := 0; gx < cols; gx++ {
-			sx := b.Min.X + gx*w/cols
-			sy := b.Min.Y + gy*h/rows
-			r16, g16, b16, _ := img.At(sx, sy).RGBA()
+			sx0 := b.Min.X + gx*w/cols
+			sy0 := b.Min.Y + gy*h/rows
+			var rSum, gSum, bSum float64
+			for dy := 0; dy < subY; dy++ {
+				sy := sy0 + dy*(cellH/2)
+				if sy >= b.Max.Y {
+					sy = b.Max.Y - 1
+				}
+				for dx := 0; dx < subX; dx++ {
+					sx := sx0 + dx*(cellW/2)
+					if sx >= b.Max.X {
+						sx = b.Max.X - 1
+					}
+					r16, g16, b16, _ := img.At(sx, sy).RGBA()
+					rSum += float64(r16) / 65535
+					gSum += float64(g16) / 65535
+					bSum += float64(b16) / 65535
+				}
+			}
 			out = append(out, pixel{
 				x: gx, y: gy,
-				r: float64(r16) / 65535, g: float64(g16) / 65535, b: float64(b16) / 65535,
+				r: rSum / subN, g: gSum / subN, b: bSum / subN,
 			})
 		}
 	}
 	return out
+}
+
+// foregroundAdaptive separates foreground pixels from either uniform borders or
+// multi-tone/gradient backgrounds via border-connected flood fill, plus isolated
+// speck pruning. Returns uniformSwatch=true when the whole frame lacks contrast.
+func foregroundAdaptive(px []pixel, bg [3]float64) (fg []pixel, box [4]int, fill float64, uniformSwatch bool) {
+	if len(px) == 0 {
+		return nil, [4]int{}, 0, false
+	}
+	cols, rows := 0, 0
+	for _, p := range px {
+		if p.x+1 > cols {
+			cols = p.x + 1
+		}
+		if p.y+1 > rows {
+			rows = p.y + 1
+		}
+	}
+	if cols == 0 || rows == 0 {
+		return nil, [4]int{}, 0, false
+	}
+	maxSpread := 0.0
+	borderSpread := 0.0
+	grid := make([]pixel, cols*rows)
+	for _, p := range px {
+		grid[p.y*cols+p.x] = p
+		d := colorDist(p.r, p.g, p.b, bg[0], bg[1], bg[2])
+		if d > maxSpread {
+			maxSpread = d
+		}
+		if p.x == 0 || p.y == 0 || p.x == cols-1 || p.y == rows-1 {
+			if d > borderSpread {
+				borderSpread = d
+			}
+		}
+	}
+	if maxSpread < visionFgDist {
+		afg, abox, afill := allPixels(px)
+		return afg, abox, afill, true
+	}
+
+	fgMask := make([]bool, cols*rows)
+	if borderSpread < 0.14 {
+		// Clean uniform border: standard distance thresholding preserves exact
+		// behavior on solid studio backgrounds.
+		for _, p := range px {
+			if colorDist(p.r, p.g, p.b, bg[0], bg[1], bg[2]) >= visionFgDist {
+				fgMask[p.y*cols+p.x] = true
+			}
+		}
+	} else {
+		// Non-uniform border (wall + table, gradient, or border shadow):
+		// border-connected BFS absorbs smoothly varying background regions while
+		// stopping at object boundaries.
+		bgVis := make([]bool, cols*rows)
+		seeds := make([][3]float64, cols*rows)
+		q := make([]int, 0, cols*4)
+		for y := 0; y < rows; y++ {
+			for x := 0; x < cols; x++ {
+				if x == 0 || y == 0 || x == cols-1 || y == rows-1 {
+					idx := y*cols + x
+					bgVis[idx] = true
+					p := grid[idx]
+					seeds[idx] = [3]float64{p.r, p.g, p.b}
+					q = append(q, idx)
+				}
+			}
+		}
+		for head := 0; head < len(q); head++ {
+			cur := q[head]
+			cx, cy := cur%cols, cur/cols
+			cp := grid[cur]
+			sp := seeds[cur]
+			for _, dxy := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				nx, ny := cx+dxy[0], cy+dxy[1]
+				if nx < 0 || ny < 0 || nx >= cols || ny >= rows {
+					continue
+				}
+				nidx := ny*cols + nx
+				if bgVis[nidx] {
+					continue
+				}
+				np := grid[nidx]
+				localDist := colorDist(cp.r, cp.g, cp.b, np.r, np.g, np.b)
+				seedDist := colorDist(sp[0], sp[1], sp[2], np.r, np.g, np.b)
+				if (localDist < 0.11 && seedDist < 0.30) || seedDist < 0.16 {
+					bgVis[nidx] = true
+					seeds[nidx] = sp
+					q = append(q, nidx)
+				}
+			}
+		}
+		fgCount := 0
+		for idx, vis := range bgVis {
+			if !vis {
+				fgMask[idx] = true
+				fgCount++
+			}
+		}
+		if fgCount < 6 || fgCount*100 > cols*rows*92 {
+			fgMask = make([]bool, cols*rows)
+			for _, p := range px {
+				if colorDist(p.r, p.g, p.b, bg[0], bg[1], bg[2]) >= visionFgDist {
+					fgMask[p.y*cols+p.x] = true
+				}
+			}
+		}
+	}
+
+	// Prune isolated 1-pixel noise specks before computing bounding box and fill.
+	rawCount := 0
+	for _, on := range fgMask {
+		if on {
+			rawCount++
+		}
+	}
+	if rawCount >= 16 {
+		pruned := make([]bool, len(fgMask))
+		copy(pruned, fgMask)
+		for y := 0; y < rows; y++ {
+			for x := 0; x < cols; x++ {
+				idx := y*cols + x
+				if !fgMask[idx] {
+					continue
+				}
+				deg := 0
+				for _, dxy := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					nx, ny := x+dxy[0], y+dxy[1]
+					if nx >= 0 && ny >= 0 && nx < cols && ny < rows && fgMask[ny*cols+nx] {
+						deg++
+					}
+				}
+				if deg == 0 {
+					pruned[idx] = false
+				}
+			}
+		}
+		fgMask = pruned
+	}
+
+	minX, minY, maxX, maxY := math.MaxInt32, math.MaxInt32, 0, 0
+	for y := 0; y < rows; y++ {
+		for x := 0; x < cols; x++ {
+			idx := y*cols + x
+			if !fgMask[idx] {
+				continue
+			}
+			fg = append(fg, grid[idx])
+			if x < minX {
+				minX = x
+			}
+			if y < minY {
+				minY = y
+			}
+			if x > maxX {
+				maxX = x
+			}
+			if y > maxY {
+				maxY = y
+			}
+		}
+	}
+	if len(fg) == 0 {
+		afg, abox, afill := allPixels(px)
+		return afg, abox, afill, true
+	}
+	box = [4]int{minX, minY, maxX, maxY}
+	area := float64((maxX - minX + 1) * (maxY - minY + 1))
+	if area > 0 {
+		fill = float64(len(fg)) / area
+	}
+	return fg, box, fill, false
 }
 
 // borderColor is the mean colour of the grid's edge, taken as the background the

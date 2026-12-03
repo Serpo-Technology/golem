@@ -114,17 +114,290 @@ func (d *Daemon) verifiedDerivedAbout(agent uint64) []memory.DerivedFact {
 	return out
 }
 
+// deriveVerifyIndex caches read-only graph lookups across one single-writer
+// sleep pass of reverifyDerived so repeated category, fact, denial, and relation
+// checks do not re-query SQLite for every derived row. It is scoped strictly to
+// that pass and never stored on Daemon.
+type deriveVerifyIndex struct {
+	d            *Daemon
+	frags        map[uint64]*memory.Fragment
+	agentFacts   map[uint64][]focusFact
+	catMembers   map[uint64][]uint64
+	catMemberSet map[uint64]map[uint64]bool
+	catsOf       map[uint64]map[uint64]bool
+	denials      map[string]map[uint64]bool
+	rels         map[string]*memory.Fragment
+	relTrans     map[uint64]bool
+	relSym       map[uint64]bool
+	transReach   map[string]map[uint64]bool
+}
+
+func (d *Daemon) newDeriveVerifyIndex(facts []memory.DerivedFact) *deriveVerifyIndex {
+	idSet := make(map[uint64]bool, len(facts)*2)
+	ids := make([]uint64, 0, len(facts)*2)
+	for _, f := range facts {
+		if f.Agent != 0 && !idSet[f.Agent] {
+			idSet[f.Agent] = true
+			ids = append(ids, f.Agent)
+		}
+		if f.Patient != 0 && !idSet[f.Patient] {
+			idSet[f.Patient] = true
+			ids = append(ids, f.Patient)
+		}
+	}
+	fragsMap := make(map[uint64]*memory.Fragment, len(ids))
+	if len(ids) > 0 {
+		if frags, err := d.fragmentsByIDsTiered(ids); err == nil {
+			for _, fr := range frags {
+				fragsMap[fr.ID] = fr
+			}
+		}
+	}
+	return &deriveVerifyIndex{
+		d:            d,
+		frags:        fragsMap,
+		agentFacts:   map[uint64][]focusFact{},
+		catMembers:   map[uint64][]uint64{},
+		catMemberSet: map[uint64]map[uint64]bool{},
+		catsOf:       map[uint64]map[uint64]bool{},
+		denials:      map[string]map[uint64]bool{},
+		rels:         map[string]*memory.Fragment{},
+		relTrans:     map[uint64]bool{},
+		relSym:       map[uint64]bool{},
+		transReach:   map[string]map[uint64]bool{},
+	}
+}
+
+func (idx *deriveVerifyIndex) frag(id uint64) *memory.Fragment {
+	if id == 0 {
+		return nil
+	}
+	if f, ok := idx.frags[id]; ok {
+		return f
+	}
+	frags, err := idx.d.fragmentsByIDsTiered([]uint64{id})
+	if err != nil || len(frags) != 1 {
+		idx.frags[id] = nil
+		return nil
+	}
+	idx.frags[id] = frags[0]
+	return frags[0]
+}
+
+func (idx *deriveVerifyIndex) loadFrags(ids []uint64) {
+	var missing []uint64
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, ok := idx.frags[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if frags, err := idx.d.fragmentsByIDsTiered(missing); err == nil {
+		for _, fr := range frags {
+			idx.frags[fr.ID] = fr
+		}
+	}
+	for _, id := range missing {
+		if _, ok := idx.frags[id]; !ok {
+			idx.frags[id] = nil
+		}
+	}
+}
+
+func (idx *deriveVerifyIndex) factsForAgent(agent *memory.Fragment) []focusFact {
+	if agent == nil {
+		return nil
+	}
+	if facts, ok := idx.agentFacts[agent.ID]; ok {
+		return facts
+	}
+	facts := idx.d.gatherFacts(agent, "agent", "")
+	idx.agentFacts[agent.ID] = facts
+	return facts
+}
+
+func (idx *deriveVerifyIndex) members(catID uint64) ([]uint64, map[uint64]bool) {
+	if ms, ok := idx.catMembers[catID]; ok {
+		return ms, idx.catMemberSet[catID]
+	}
+	ms := idx.d.categoryMembers(catID)
+	set := make(map[uint64]bool, len(ms))
+	for _, m := range ms {
+		set[m] = true
+	}
+	idx.catMembers[catID] = ms
+	idx.catMemberSet[catID] = set
+	return ms, set
+}
+
+func (idx *deriveVerifyIndex) isA(memberID, catID uint64) bool {
+	cats, ok := idx.catsOf[memberID]
+	if !ok {
+		list := idx.d.categoriesOf(memberID)
+		cats = make(map[uint64]bool, len(list))
+		for _, c := range list {
+			cats[c] = true
+		}
+		idx.catsOf[memberID] = cats
+	}
+	return cats[catID]
+}
+
+func (idx *deriveVerifyIndex) propositionDenied(agentID uint64, relContent string, patientID uint64) bool {
+	if patientID == 0 {
+		return false
+	}
+	k := strconv.FormatUint(agentID, 10) + "|" + relContent
+	denied, ok := idx.denials[k]
+	if !ok {
+		denied = map[uint64]bool{}
+		if edges, err := idx.d.store.LinksFromRel([]uint64{agentID}, denyRel(relContent)); err == nil {
+			for _, e := range edges {
+				denied[e.To] = true
+			}
+		}
+		idx.denials[k] = denied
+	}
+	return denied[patientID]
+}
+
+func (idx *deriveVerifyIndex) propositionHolds(agent *memory.Fragment, relContent string, patientID uint64) bool {
+	for _, f := range idx.factsForAgent(agent) {
+		if f.rel == relContent && f.coID == patientID {
+			return true
+		}
+	}
+	return false
+}
+
+func (idx *deriveVerifyIndex) resolveRelation(relContent string) *memory.Fragment {
+	if rel, ok := idx.rels[relContent]; ok {
+		return rel
+	}
+	rel := idx.d.resolveRelation(relContent)
+	idx.rels[relContent] = rel
+	return rel
+}
+
+func (idx *deriveVerifyIndex) relationIsTransitive(relID uint64) bool {
+	if v, ok := idx.relTrans[relID]; ok {
+		return v
+	}
+	v := idx.d.relationIsTransitive(relID)
+	idx.relTrans[relID] = v
+	return v
+}
+
+func (idx *deriveVerifyIndex) relationIsSymmetric(relID uint64) bool {
+	if v, ok := idx.relSym[relID]; ok {
+		return v
+	}
+	v := idx.d.relationIsSymmetric(relID)
+	idx.relSym[relID] = v
+	return v
+}
+
+func (idx *deriveVerifyIndex) comparesTransitively(rel *memory.Fragment, fromID, toID uint64) bool {
+	k := strconv.FormatUint(rel.ID, 10) + "|" + strconv.FormatUint(fromID, 10)
+	reach, ok := idx.transReach[k]
+	if !ok {
+		reach = idx.d.comparativeReach(rel, fromID)
+		idx.transReach[k] = reach
+	}
+	return reach[toID]
+}
+
+func (idx *deriveVerifyIndex) propositionHoldsCategorically(agent *memory.Fragment, relContent string, patient *memory.Fragment) bool {
+	if idx.d.isCategory(patient) {
+		facts := idx.factsForAgent(agent)
+		hasRelMatch := false
+		for _, f := range facts {
+			if f.rel == relContent && f.coID != agent.ID {
+				hasRelMatch = true
+				break
+			}
+		}
+		if hasRelMatch {
+			_, mSet := idx.members(patient.ID)
+			for _, f := range facts {
+				if f.rel == relContent && f.coID != agent.ID && mSet[f.coID] {
+					return true
+				}
+			}
+		}
+	}
+	if idx.d.isCategory(agent) {
+		ms, _ := idx.members(agent.ID)
+		idx.loadFrags(ms)
+		patientCat := idx.d.isCategory(patient)
+		for _, m := range ms {
+			mf := idx.frags[m]
+			if mf == nil {
+				continue
+			}
+			for _, f := range idx.factsForAgent(mf) {
+				if f.rel != relContent {
+					continue
+				}
+				if mf.ID != patient.ID && f.coID == patient.ID {
+					return true
+				}
+				if patientCat && f.coID != mf.ID && idx.isA(f.coID, patient.ID) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (idx *deriveVerifyIndex) derivesStill(f memory.DerivedFact) bool {
+	agent := idx.frag(f.Agent)
+	patient := idx.frag(f.Patient)
+	if agent == nil || patient == nil {
+		return false
+	}
+	if idx.propositionDenied(agent.ID, f.Rel, patient.ID) {
+		return false
+	}
+	if idx.propositionHolds(agent, f.Rel, patient.ID) {
+		return false
+	}
+	if idx.propositionHoldsCategorically(agent, f.Rel, patient) {
+		return true
+	}
+	if agent.ID != patient.ID {
+		rel := idx.resolveRelation(f.Rel)
+		if rel != nil && idx.relationIsTransitive(rel.ID) && idx.comparesTransitively(rel, agent.ID, patient.ID) {
+			return true
+		}
+		if rel != nil && idx.relationIsSymmetric(rel.ID) && idx.d.symmetricHolds(agent.ID, f.Rel, patient.ID) {
+			return true
+		}
+		if f.Rel == containmentPrep && idx.d.locativelyInside(agent.ID, patient.ID, locativeChainDepth) {
+			return true
+		}
+	}
+	return false
+}
+
 // reverifyDerived drops every derived row that no longer holds against the settled graph, the nightly
 // hygiene that keeps the ledger a pure function of the graph so it does not accrete stale conclusions.
 // It runs on the sleep path (single-writer), where a write is safe. Returns how many it pruned.
 func (d *Daemon) reverifyDerived() int {
 	facts, err := d.store.DerivedFacts()
-	if err != nil {
+	if err != nil || len(facts) == 0 {
 		return 0
 	}
+	idx := d.newDeriveVerifyIndex(facts)
 	dropped := 0
 	for _, f := range facts {
-		if !d.derivesStill(f) {
+		if !idx.derivesStill(f) {
 			d.store.ForgetDerived(f.Rel, f.Agent, f.Patient)
 			dropped++
 		}

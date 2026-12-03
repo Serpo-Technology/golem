@@ -23,6 +23,7 @@ type VisualRegion struct {
 	Area        int
 	CX          float64 // normalized horizontal centroid in [0, 1]
 	CY          float64 // normalized vertical centroid in [0, 1]
+	Fill        float64
 	Color       string
 	Shape       string
 	Texture     string
@@ -144,7 +145,7 @@ const (
 	sobelEdgeThresh     = 0.22
 	minRegionCells      = 4
 	maxReportedRegions  = 6
-	hsvFeatureThreshold = 0.18
+	hsvFeatureThreshold = 0.14
 )
 
 // computeHSVHist computes the normalized 12-bin HSV histogram (8 hue bins +
@@ -188,7 +189,7 @@ func computeHSVHist(fg []pixel) [12]float64 {
 // extractVisualDescriptors computes HSV histograms, Sobel edge density,
 // contour circularity/shape, 4-connected region segmentation, spatial
 // arrangement, and frame-diff motion from the sampled grid.
-func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]float64, prevLum []float64) VisualDescriptors {
+func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]float64, uniformSwatch bool, prevLum []float64) VisualDescriptors {
 	var desc VisualDescriptors
 	desc.FrameDelta = -1
 	if len(px) == 0 {
@@ -298,86 +299,85 @@ func extractVisualDescriptors(px, fg []pixel, box [4]int, fill float64, bg [3]fl
 	visited := make([]bool, cols*rows)
 	type pt struct{ x, y int }
 	var regions []VisualRegion
-	for y := 0; y < rows; y++ {
-		for x := 0; x < cols; x++ {
-			idx := y*cols + x
-			if !fgMask[idx] || visited[idx] {
-				continue
-			}
-			// Do not segment a uniform full-frame swatch with no background contrast.
-			if colorDist(grid[idx].r, grid[idx].g, grid[idx].b, bg[0], bg[1], bg[2]) < visionFgDist {
-				continue
-			}
-			q := []pt{{x, y}}
-			visited[idx] = true
-			var comp []pixel
-			minX, minY, maxX, maxY := x, y, x, y
-			var sumX, sumY float64
-			for len(q) > 0 {
-				cur := q[0]
-				q = q[1:]
-				p := grid[cur.y*cols+cur.x]
-				comp = append(comp, p)
-				sumX += float64(cur.x)
-				sumY += float64(cur.y)
-				if cur.x < minX {
-					minX = cur.x
+	if !uniformSwatch {
+		for y := 0; y < rows; y++ {
+			for x := 0; x < cols; x++ {
+				idx := y*cols + x
+				if !fgMask[idx] || visited[idx] {
+					continue
 				}
-				if cur.y < minY {
-					minY = cur.y
-				}
-				if cur.x > maxX {
-					maxX = cur.x
-				}
-				if cur.y > maxY {
-					maxY = cur.y
-				}
-				for _, dxy := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-					nx, ny := cur.x+dxy[0], cur.y+dxy[1]
-					if nx < 0 || ny < 0 || nx >= cols || ny >= rows {
-						continue
+				q := []pt{{x, y}}
+				visited[idx] = true
+				var comp []pixel
+				minX, minY, maxX, maxY := x, y, x, y
+				var sumX, sumY float64
+				for len(q) > 0 {
+					cur := q[0]
+					q = q[1:]
+					p := grid[cur.y*cols+cur.x]
+					comp = append(comp, p)
+					sumX += float64(cur.x)
+					sumY += float64(cur.y)
+					if cur.x < minX {
+						minX = cur.x
 					}
-					nidx := ny*cols + nx
-					if fgMask[nidx] && !visited[nidx] {
-						visited[nidx] = true
-						q = append(q, pt{nx, ny})
+					if cur.y < minY {
+						minY = cur.y
+					}
+					if cur.x > maxX {
+						maxX = cur.x
+					}
+					if cur.y > maxY {
+						maxY = cur.y
+					}
+					for _, dxy := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+						nx, ny := cur.x+dxy[0], cur.y+dxy[1]
+						if nx < 0 || ny < 0 || nx >= cols || ny >= rows {
+							continue
+						}
+						nidx := ny*cols + nx
+						if fgMask[nidx] && !visited[nidx] {
+							visited[nidx] = true
+							q = append(q, pt{nx, ny})
+						}
 					}
 				}
-			}
-			if len(comp) < minRegionCells {
-				continue
-			}
-			mc := meanColor(comp)
-			compBox := [4]int{minX, minY, maxX, maxY}
-			compAreaBox := float64((maxX - minX + 1) * (maxY - minY + 1))
-			compFill := 0.0
-			if compAreaBox > 0 {
-				compFill = float64(len(comp)) / compAreaBox
-			}
-			compPerim := 0
-			for _, cp := range comp {
-				if cp.x == 0 || !fgMask[cp.y*cols+(cp.x-1)] ||
-					cp.x == cols-1 || !fgMask[cp.y*cols+(cp.x+1)] ||
-					cp.y == 0 || !fgMask[(cp.y-1)*cols+cp.x] ||
-					cp.y == rows-1 || !fgMask[(cp.y+1)*cols+cp.x] {
-					compPerim++
+				if len(comp) < minRegionCells {
+					continue
 				}
+				mc := meanColor(comp)
+				compBox := [4]int{minX, minY, maxX, maxY}
+				compAreaBox := float64((maxX - minX + 1) * (maxY - minY + 1))
+				compFill := 0.0
+				if compAreaBox > 0 {
+					compFill = float64(len(comp)) / compAreaBox
+				}
+				compPerim := 0
+				for _, cp := range comp {
+					if cp.x == 0 || !fgMask[cp.y*cols+(cp.x-1)] ||
+						cp.x == cols-1 || !fgMask[cp.y*cols+(cp.x+1)] ||
+						cp.y == 0 || !fgMask[(cp.y-1)*cols+cp.x] ||
+						cp.y == rows-1 || !fgMask[(cp.y+1)*cols+cp.x] {
+						compPerim++
+					}
+				}
+				compCirc := 0.0
+				if compPerim > 0 {
+					compCirc = (4 * math.Pi * float64(len(comp))) / float64(compPerim*compPerim)
+				}
+				regions = append(regions, VisualRegion{
+					Area:        len(comp),
+					CX:          sumX / (float64(len(comp)) * float64(cols)),
+					CY:          sumY / (float64(len(comp)) * float64(rows)),
+					Fill:        compFill,
+					Color:       colorWord(mc),
+					Shape:       classifyContour(compBox, compFill, compCirc),
+					Texture:     textureWord(comp),
+					Circularity: compCirc,
+					HSVHist:     computeHSVHist(comp),
+					Box:         compBox,
+				})
 			}
-			compCirc := 0.0
-			if compPerim > 0 {
-				compCirc = (4 * math.Pi * float64(len(comp))) / float64(compPerim*compPerim)
-			}
-			regions = append(regions, VisualRegion{
-				Area:        len(comp),
-				CX:          sumX / (float64(len(comp)) * float64(cols)),
-				CY:          sumY / (float64(len(comp)) * float64(rows)),
-				Color:       colorWord(mc),
-				Shape:       classifyContour(compBox, compFill, compCirc),
-				Texture:     textureWord(comp),
-				Circularity: compCirc,
-				HSVHist:     computeHSVHist(comp),
-				Box:         compBox,
-			})
 		}
 	}
 	sort.Slice(regions, func(i, j int) bool {
@@ -470,19 +470,55 @@ func classifySpatialLayout(regions []VisualRegion) string {
 // visualFeatureWeights maps a sighting's classical CV descriptors to
 // interpretable feature names and strengths for direct storage as RelFeature
 // edges on the perceived fragment.
+func appendVisualChromaAndGeom(feats map[string]float64, hist [12]float64, fill, aspect float64) {
+	hueBins := 0
+	for i, name := range hsvBinNames {
+		if w := hist[i]; w >= hsvFeatureThreshold {
+			feats["vis:hue:"+name] = w
+			hueBins++
+		}
+	}
+	if hist[8] >= 0.35 {
+		feats["vis:tone:dark"] = hist[8]
+	}
+	if hist[10] >= 0.35 {
+		feats["vis:tone:bright"] = hist[10]
+	}
+	if hist[11] >= 0.35 {
+		feats["vis:tone:vivid"] = hist[11]
+	}
+	achrom := hist[8] + hist[9] + hist[10]
+	switch {
+	case hueBins >= 2:
+		feats["vis:chroma:multi"] = 0.8
+	case hueBins == 1:
+		feats["vis:chroma:mono"] = 0.75
+	case achrom >= 0.65:
+		feats["vis:chroma:achromatic"] = 0.8
+	}
+	if fill >= 0.72 {
+		feats["vis:fill:compact"] = 0.75
+	} else if fill > 0 && fill < 0.56 {
+		feats["vis:fill:open"] = 0.8
+	}
+	if aspect > 0 {
+		switch {
+		case aspect <= 1.0/1.35:
+			feats["vis:aspect:tall"] = 0.75
+		case aspect >= 1.35:
+			feats["vis:aspect:wide"] = 0.75
+		default:
+			feats["vis:aspect:balanced"] = 0.7
+		}
+	}
+}
+
 func (s sighting) visualFeatureWeights() map[string]float64 {
 	feats := map[string]float64{}
 	if col := colorWord(s.color); col != "" {
 		feats["vis:color:"+col] = 0.9
 	}
-	for i, name := range hsvBinNames {
-		if w := s.cv.HSVHist[i]; w >= hsvFeatureThreshold {
-			feats["vis:hue:"+name] = w
-		}
-	}
-	if s.cv.HSVHist[11] >= 0.35 {
-		feats["vis:tone:vivid"] = s.cv.HSVHist[11]
-	}
+	appendVisualChromaAndGeom(feats, s.cv.HSVHist, s.fill, s.aspect)
 	if s.cv.ContourKind != "" {
 		feats["vis:shape:"+s.cv.ContourKind] = 0.85
 	} else if s.shape != "" {
@@ -528,14 +564,13 @@ func (r VisualRegion) visualFeatureWeights() map[string]float64 {
 	if r.Color != "" {
 		feats["vis:color:"+r.Color] = 0.9
 	}
-	for i, name := range hsvBinNames {
-		if w := r.HSVHist[i]; w >= hsvFeatureThreshold {
-			feats["vis:hue:"+name] = w
-		}
+	bw := float64(r.Box[2]-r.Box[0]) + 1
+	bh := float64(r.Box[3]-r.Box[1]) + 1
+	aspect := 0.0
+	if bw > 0 && bh > 0 {
+		aspect = bw / bh
 	}
-	if r.HSVHist[11] >= 0.35 {
-		feats["vis:tone:vivid"] = r.HSVHist[11]
-	}
+	appendVisualChromaAndGeom(feats, r.HSVHist, r.Fill, aspect)
 	if r.Shape != "" {
 		feats["vis:shape:"+r.Shape] = 0.85
 	}

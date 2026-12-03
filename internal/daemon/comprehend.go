@@ -3536,38 +3536,37 @@ func (d *Daemon) inheritedFacts(known *memory.Fragment, knownRole, relContent st
 // proposition with a fact of membership, both grounded, so the conclusion is sound.
 func (d *Daemon) propositionHoldsCategorically(agent *memory.Fragment, relContent string, patient *memory.Fragment) bool {
 	if d.isCategory(patient) {
-		for _, m := range d.categoryMembers(patient.ID) {
-			if m != agent.ID && d.propositionHolds(agent, relContent, m) {
-				return true
+		agentFacts := d.gatherFacts(agent, "agent", relContent)
+		coIDs := make(map[uint64]bool, len(agentFacts))
+		for _, f := range agentFacts {
+			if f.coID != agent.ID {
+				coIDs[f.coID] = true
+			}
+		}
+		if len(coIDs) > 0 {
+			for _, m := range d.categoryMembers(patient.ID) {
+				if coIDs[m] {
+					return true
+				}
 			}
 		}
 	}
 	if d.isCategory(agent) {
-		for _, m := range d.categoryMembers(agent.ID) {
-			if m == patient.ID {
-				continue
-			}
-			if mf, err := d.fragmentsByIDsTiered([]uint64{m}); err == nil && len(mf) == 1 &&
-				d.propositionHolds(mf[0], relContent, patient.ID) {
-				return true
-			}
-		}
-	}
-	// Both roles are categories: chain two is-a hops. An animal ate a food because the
-	// rabbit (an animal) ate the carrot (a food). It holds when a grounded fact has an
-	// agent that is a member of the agent-category and a co-argument that is a member of
-	// the patient-category. Both hops are grounded, so the conclusion is as sound as the
-	// single-role case. Each agent-member's facts are gathered once and the co-argument
-	// tested for patient-category membership, so no member cross-product is materialised.
-	if d.isCategory(agent) && d.isCategory(patient) {
-		for _, m := range d.categoryMembers(agent.ID) {
-			mf, err := d.fragmentsByIDsTiered([]uint64{m})
-			if err != nil || len(mf) != 1 {
-				continue
-			}
-			for _, f := range d.gatherFacts(mf[0], "agent", relContent) {
-				if f.coID != m && d.isA(f.coID, patient.ID) {
-					return true
+		members := d.categoryMembers(agent.ID)
+		if len(members) > 0 {
+			frags, err := d.fragmentsByIDsTiered(members)
+			if err == nil {
+				patientCat := d.isCategory(patient)
+				for _, mf := range frags {
+					mFacts := d.gatherFacts(mf, "agent", relContent)
+					for _, f := range mFacts {
+						if mf.ID != patient.ID && f.coID == patient.ID {
+							return true
+						}
+						if patientCat && f.coID != mf.ID && d.isA(f.coID, patient.ID) {
+							return true
+						}
+					}
 				}
 			}
 		}
