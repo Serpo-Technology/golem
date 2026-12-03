@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+import base64
+import importlib.util
+import io
+import json
+import os
+import queue
+import socketserver
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+import wave
+
+
+def load_module(name, rel_path):
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(here, rel_path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+peer_mod = load_module("golem_peer", "golem-peer.py")
+web_mod = load_module("golem_webchat", "golem-webchat.py")
+
+
+def make_tiny_png():
+    # Valid 1x1 RGB PNG binary.
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
+
+
+def make_tiny_wav():
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        samples = [int(4000 * ((i % 40) / 40.0)) for i in range(400)]
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return buf.getvalue()
+
+
+class FakeHTTPResp:
+    def __init__(self, obj):
+        self._data = json.dumps(obj).encode("utf-8")
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class MockDaemonServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        self.requests = []
+        self.req_lock = threading.Lock()
+        self.sub_queues = set()
+        self.sub_lock = threading.Lock()
+        self.stop_ev = threading.Event()
+        super().__init__(("127.0.0.1", 0), _MockDaemonHandler)
+
+    def push_event(self, ev):
+        line = (json.dumps(ev) + "\n").encode("utf-8")
+        with self.sub_lock:
+            for q in list(self.sub_queues):
+                q.put(line)
+
+
+class _MockDaemonHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        line = self.rfile.readline()
+        if not line:
+            return
+        req = json.loads(line.decode("utf-8"))
+        srv = self.server
+        cmd = req.get("cmd")
+        if cmd == "subscribe":
+            q = queue.Queue()
+            with srv.sub_lock:
+                srv.sub_queues.add(q)
+            try:
+                while not srv.stop_ev.is_set():
+                    try:
+                        payload = q.get(timeout=0.2)
+                        self.wfile.write(payload)
+                        self.wfile.flush()
+                    except queue.Empty:
+                        continue
+            except OSError:
+                pass
+            finally:
+                with srv.sub_lock:
+                    srv.sub_queues.discard(q)
+            return
+
+        with srv.req_lock:
+            srv.requests.append(req)
+
+        if cmd == "status":
+            resp = {
+                "ok": True,
+                "status": {"Fragments": 42, "Concepts": 11, "Words": 19, "Nights": 1},
+                "chem": {"Dopamine": 0.4, "Serotonin": 0.8},
+            }
+        elif cmd == "concepts":
+            resp = {"ok": True, "concepts": [{"name": "wolf"}, {"name": "cat"}]}
+        elif cmd == "see":
+            resp = {
+                "ok": True,
+                "say": "I see a tiny form.",
+                "percept": {
+                    "channel": req.get("channel", "vision"),
+                    "caption": "a square bright form",
+                    "recognized": "card",
+                    "features": ["vis:bright", "vis:square"],
+                },
+            }
+        elif cmd == "hear":
+            resp = {
+                "ok": True,
+                "say": "I hear a steady tone.",
+                "percept": {
+                    "channel": req.get("channel", "hearing"),
+                    "caption": "a steady tonal chime",
+                    "audio_summary": "400 Hz tonal peak",
+                    "features": ["aud:tonal", "aud:mid_pitch"],
+                },
+            }
+        elif cmd == "tell":
+            resp = {"ok": True, "say": "Noted: " + req.get("content", "")}
+        else:
+            resp = {"ok": True}
+        self.wfile.write((json.dumps(resp) + "\n").encode("utf-8"))
+        self.wfile.flush()
+
+
+class PeerAdapterTests(unittest.TestCase):
+    def test_clean_sentences(self):
+        got = peer_mod.clean_sentences('  * "A lynx is a wild cat." It hunts rabbits! Extra sentence? ')
+        self.assertEqual(got, ["A lynx is a wild cat", "It hunts rabbits"])
+        self.assertEqual(peer_mod.clean_sentences("What is a wolf?"), ["What is a wolf?"])
+
+    def test_all_backends(self):
+        # ollama
+        with mock.patch.object(peer_mod, "_open_request", return_value=FakeHTTPResp({"response": "A crow is smart."})) as m:
+            out = peer_mod.ask_peer("ollama", "llama3.2", "", "What is a crow?")
+        self.assertEqual(out, "A crow is smart.")
+        self.assertIn("/api/generate", m.call_args[0][0].full_url)
+
+        # openai
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}):
+            with mock.patch.object(peer_mod, "_open_request", return_value=FakeHTTPResp({"choices": [{"message": {"content": "A crow is a bird."}}]})):
+                out = peer_mod.ask_peer("openai", "", "", "What is a crow?")
+        self.assertEqual(out, "A crow is a bird.")
+
+        # gemini REST
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "gem-test"}):
+            with mock.patch.object(peer_mod, "_open_request", return_value=FakeHTTPResp({"candidates": [{"content": {"parts": [{"text": "A fox is cunning."}]}}]})):
+                out = peer_mod.ask_peer("gemini", "", "", "What is a fox?")
+        self.assertEqual(out, "A fox is cunning.")
+
+        # gemini CLI fallback when key is empty
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            with mock.patch.object(peer_mod.shutil, "which", return_value="/usr/bin/gemini"):
+                with mock.patch.object(peer_mod.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="A falcon flies fast.", stderr="")):
+                    out = peer_mod.ask_peer("gemini", "", "", "What is a falcon?")
+        self.assertEqual(out, "A falcon flies fast.")
+
+        # claude REST + CLI fallback
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "ant-test"}):
+            with mock.patch.object(peer_mod, "_open_request", return_value=FakeHTTPResp({"content": [{"type": "text", "text": "An owl hunts mice."}]})):
+                out = peer_mod.ask_peer("claude", "", "", "What is an owl?")
+        self.assertEqual(out, "An owl hunts mice.")
+
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            with mock.patch.object(peer_mod.shutil, "which", return_value="/usr/bin/claude"):
+                with mock.patch.object(peer_mod.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="An eagle sees far.", stderr="")):
+                    out = peer_mod.ask_peer("claude", "", "", "What is an eagle?")
+        self.assertEqual(out, "An eagle sees far.")
+
+    def test_reactive_and_nudge_with_control_file(self):
+        srv = MockDaemonServer()
+        srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_t.start()
+        addr = f"127.0.0.1:{srv.server_address[1]}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = os.path.join(tmp, "peer-control.json")
+            with open(ctrl, "w", encoding="utf-8") as f:
+                json.dump({
+                    "paused": False,
+                    "active": True,
+                    "backend": "cmd",
+                    "cmd": "cat",
+                    "lang": "en",
+                    "topic": "animals",
+                    "interval": 3600,
+                    "human_yield_sec": 300,
+                    "nudge_seq": 0,
+                }, f)
+
+            def fake_sign(req):
+                return json.dumps(req).encode("utf-8")
+
+            with mock.patch.object(peer_mod, "sign", side_effect=fake_sign):
+                with mock.patch.object(peer_mod, "ask_peer", return_value="A lynx hunts hares."):
+                    runner = threading.Thread(
+                        target=peer_mod.run,
+                        args=(addr, "ai-peer", "cmd", "", "cat", 1.0, False),
+                        kwargs={
+                            "max_replies": 2,
+                            "active": True,
+                            "interval": 3600.0,
+                            "control_file": ctrl,
+                            "human_yield_sec": 300.0,
+                        },
+                        daemon=True,
+                    )
+                    runner.start()
+                    time.sleep(0.3)
+
+                    # 1. Reactive reply to curiosity question
+                    srv.push_event({"ev": "say", "tpl": "what is a lynx?"})
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline:
+                        with srv.req_lock:
+                            if any(r.get("cmd") == "tell" for r in srv.requests):
+                                break
+                        time.sleep(0.05)
+
+                    # 2. Human speaks -> active interval suppressed, but nudge triggers turn
+                    srv.push_event({"ev": "heard", "cue": "architect", "tpl": "hi golem"})
+                    time.sleep(0.2)
+                    with open(ctrl, "r", encoding="utf-8") as f:
+                        cur = json.load(f)
+                    cur["nudge_seq"] = 1
+                    peer_mod._atomic_write_json(ctrl, cur)
+
+                    runner.join(timeout=6.0)
+                    self.assertFalse(runner.is_alive())
+                    with srv.req_lock:
+                        tells = [r for r in srv.requests if r.get("cmd") == "tell"]
+                    self.assertGreaterEqual(len(tells), 2)
+                    self.assertEqual(tells[0]["source"], "ai-peer")
+                    self.assertTrue(os.path.exists(os.path.join(tmp, "peer-control.status.json")))
+
+        srv.stop_ev.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+class WebChatServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ctrl = os.path.join(self.tmp.name, "peer-control.json")
+        self.daemon = MockDaemonServer()
+        threading.Thread(target=self.daemon.serve_forever, daemon=True).start()
+        daddr = f"127.0.0.1:{self.daemon.server_address[1]}"
+        self.token = "secret-phone-token"
+        self.srv, self.state = web_mod.make_server(
+            "127.0.0.1", 0, daddr, self.token, control_file=self.ctrl,
+            signer=lambda req: json.dumps(req).encode("utf-8"),
+        )
+        self.state.start_daemon_stream()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def tearDown(self):
+        self.state.stop_event.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.daemon.stop_ev.set()
+        self.daemon.shutdown()
+        self.daemon.server_close()
+        self.tmp.cleanup()
+
+    def _req(self, path, method="GET", obj=None, headers=None):
+        hdrs = dict(headers or {})
+        data = None
+        if obj is not None:
+            data = json.dumps(obj).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs, method=method)
+        try:
+            with opener.open(r, timeout=5) as resp:
+                return resp.status, dict(resp.headers), json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                return e.code, dict(e.headers), json.loads(raw)
+            except Exception:
+                return e.code, dict(e.headers), {"raw": raw}
+
+    def test_auth_tell_see_hear_peer_and_sse(self):
+        # Unauthenticated API requests rejected
+        code, _, _ = self._req("/api/state")
+        self.assertEqual(code, 401)
+        code, _, _ = self._req("/api/tell", method="POST", obj={"content": "hi"})
+        self.assertEqual(code, 401)
+
+        # Login sets HttpOnly session cookie
+        code, _, _ = self._req("/api/login", method="POST", obj={"token": "wrong"})
+        self.assertEqual(code, 401)
+        code, hdrs, body = self._req("/api/login", method="POST", obj={"token": self.token})
+        self.assertEqual(code, 200)
+        cookie_hdr = hdrs.get("Set-Cookie", "")
+        self.assertIn("golem_session=", cookie_hdr)
+        self.assertIn("HttpOnly", cookie_hdr)
+        cookie_kv = cookie_hdr.split(";", 1)[0]
+
+        # Authenticated /api/state via cookie
+        code, _, st = self._req("/api/state", headers={"Cookie": cookie_kv})
+        self.assertEqual(code, 200)
+        self.assertEqual(st["status"]["Concepts"], 11)
+
+        # /api/tell works via Bearer and records human activity
+        auth = {"Authorization": f"Bearer {self.token}"}
+        code, _, res = self._req("/api/tell", method="POST", obj={"content": "a dog is an animal", "lang": "en"}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertIn("Noted: a dog is an animal", res["say"])
+
+        # /api/see forwards image and returns Vision percept
+        png_b64 = base64.b64encode(make_tiny_png()).decode("ascii")
+        code, _, see_res = self._req("/api/see", method="POST", obj={"data_b64": png_b64, "mime": "image/png"}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertEqual(see_res["percept"]["recognized"], "card")
+
+        # /api/hear forwards WAV audio and returns Hearing percept
+        wav_b64 = base64.b64encode(make_tiny_wav()).decode("ascii")
+        code, _, hear_res = self._req("/api/hear", method="POST", obj={"data_b64": wav_b64, "mime": "audio/wav"}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertIn("400 Hz", hear_res["percept"]["audio_summary"])
+
+        # /api/peer updates control file
+        code, _, p_res = self._req("/api/peer", method="POST", obj={"paused": True, "backend": "gemini", "topic": "music", "nudge": True}, headers=auth)
+        self.assertEqual(code, 200)
+        self.assertTrue(p_res["peer_control"]["paused"])
+        self.assertEqual(p_res["peer_control"]["nudge_seq"], 1)
+
+        # SSE /api/stream receives pushed daemon say events
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        sse_req = urllib.request.Request(self.base + "/api/stream", headers={"Cookie": cookie_kv})
+        with opener.open(sse_req, timeout=5) as resp:
+            first_line = resp.readline()
+            self.assertEqual(first_line.strip(), b": connected")
+            self.daemon.push_event({"ev": "say", "tpl": "I hear wind outside."})
+            collected = []
+            for _ in range(10):
+                line = resp.readline().decode("utf-8", errors="replace").strip()
+                collected.append(line)
+                if "I hear wind outside." in line:
+                    break
+            self.assertTrue(any("I hear wind outside." in ln for ln in collected))
+
+
+if __name__ == "__main__":
+    unittest.main()

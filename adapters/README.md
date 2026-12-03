@@ -83,8 +83,14 @@ python3 adapters/golem-vision.py --mode camera --interval 2
 python3 adapters/golem-hear.py --file bell.wav
 python3 adapters/golem-hear.py --mic --chunk-sec 2.0
 
-# automated external peer / teacher (signed with its enrolled peer key)
-python3 adapters/golem-peer.py --source teacher --backend ollama --model llama3.2
+# automated external peer / teacher (reactive + active multi-backend)
+python3 adapters/golem-peer.py --addr 127.0.0.1:7788 --source ai-peer --backend ollama --model llama3.2 --active
+
+# private mobile PWA + multimodal chat server (local loopback for tunnel)
+python3 adapters/golem-webchat.py --addr 127.0.0.1:7788 --listen 127.0.0.1:8788
+
+# all-in-one launcher: webchat + active AI peer + host senses + phone HTTPS tunnel
+bash adapters/golem-live.sh --tunnel --host-all --backend ollama
 ```
 
 `golem-listen.py` turns stdin (a keyboard, a speech recognizer, a captioner with
@@ -95,6 +101,31 @@ and frontmost window and feeds them as observations, the host senses a
 containerized brain cannot reach itself; the readings and bands match the
 in-binary senses, so the brain sees the same shapes either way. Write your own
 in any language: open the TCP socket, send a line, read a line.
+
+## Multi-party AI + phone workflow (`golem-webchat.py` and `golem-live.sh`)
+
+When running GOLEM continuously with both a conversational AI peer and remote
+phone access:
+
+- **`golem-peer.py`** supports `ollama`, `gemini` (`GEMINI_API_KEY` or `gemini`
+  CLI), `claude` (`ANTHROPIC_API_KEY` or `claude` CLI), `openai` (`OPENAI_API_KEY`),
+  and `cmd` backends. With `--active`, it periodically fetches known concepts
+  from the brain and initiates short grounded turns in GOLEM's register, while
+  automatically yielding whenever you or another source speak (`--human-yield`).
+- **`golem-webchat.py`** serves a token-protected mobile web app (PWA) on
+  `127.0.0.1:8788`. On your phone it streams the live three-way conversation
+  (You, AI Peer, GOLEM, plus inline Vision/Hearing percept cards), lets you
+  capture camera photos (`/api/see`, transcoding HEIC/WebP via `sips`/`ffmpeg`),
+  record raw audio clips (`/api/hear`, transcoded to 16kHz mono PCM WAV via
+  `ffmpeg`), dictate via browser speech recognition, listen to spoken GOLEM
+  replies via TTS, and pause/nudge or reconfigure the AI peer through the
+  shared `--control-file`.
+- **`golem-live.sh`** builds or finds the host `golem` CLI, verifies `golem-brain`
+  reachability, launches `golem-webchat.py`, `golem-peer.py`, optional host
+  camera/mic/speaker/vitals adapters (`--host-all`), and an optional Cloudflare
+  Tunnel (`--tunnel` or `--tunnel-token`). Keep `golem-webchat.py` bound to
+  `127.0.0.1` and share only the random token stored in `~/.golem/webchat.token`
+  (`0600`).
 
 ## Eyes: showing GOLEM a real image
 
