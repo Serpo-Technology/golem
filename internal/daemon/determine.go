@@ -169,23 +169,42 @@ func isSensoryOrInternalChannel(ch string) bool {
 	return false
 }
 
+var curiosityStopWords = map[string]bool{
+	"has": true, "had": true, "having": true, "have": true,
+	"was": true, "were": true, "been": true, "being": true,
+	"does": true, "did": true, "doing": true, "done": true,
+	"can": true, "could": true, "will": true, "would": true,
+	"should": true, "may": true, "might": true, "must": true, "are": true,
+	"not": true, "too": true, "also": true, "very": true, "just": true,
+	"more": true, "most": true, "some": true, "any": true,
+	"something": true, "anything": true, "nothing": true, "everything": true,
+	"means": true, "mean": true, "called": true, "names": true, "seen": true, "times": true,
+	"yes": true, "probably": true, "perhaps": true,
+	"form": true, "burst": true, "sound": true, "tone": true,
+}
+
 func (d *Daemon) isCleanCuriosityTopic(topic string) bool {
 	topic = strings.ToLower(strings.TrimSpace(topic))
 	if len(topic) < 3 || len(topic) > 24 {
 		return false
 	}
-	for _, bad := range []string{"form", "burst", "sound", "tone"} {
-		if topic == bad {
-			return false
-		}
+	if curiosityStopWords[topic] {
+		return false
 	}
 	for _, r := range topic {
 		if !unicode.IsLetter(r) {
 			return false
 		}
 	}
-	if d.gram != nil && d.gram.IsFunctionWord("en", topic) {
-		return false
+	if d.gram != nil {
+		if d.gram.IsFunctionWord("en", topic) {
+			return false
+		}
+		for _, stem := range d.gram.StemCandidates("en", topic) {
+			if curiosityStopWords[stem] || d.gram.IsFunctionWord("en", stem) {
+				return false
+			}
+		}
 	}
 	if d.askedGoals != nil && d.askedGoals[topic] {
 		return false
@@ -208,7 +227,7 @@ func (d *Daemon) idleCuriosityTopic() string {
 				}
 				for _, e := range entries {
 					f := byID[e.id]
-					if f == nil || isSensoryOrInternalChannel(f.Channel) {
+					if f == nil || isSensoryOrInternalChannel(f.Channel) || (f.Kind == memory.KindConcept && f.Category == "relation") {
 						continue
 					}
 					cand := strings.TrimSpace(f.Content)

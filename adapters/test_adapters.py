@@ -76,7 +76,10 @@ class MockDaemonServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.sub_lock = threading.Lock()
         self.voice_enabled = True
         self.tell_fn = None
-        self.concepts = [{"name": "wolf"}, {"name": "cat"}]
+        self.concepts = [
+            {"id": 1, "gloss": "a gray wolf", "category": "noun", "names": ["wolf(en)", "kurt(tr)"], "grounded": 3},
+            {"id": 2, "gloss": "a small cat", "category": "noun", "names": ["cat(en)", "kedi(tr)"], "grounded": 2},
+        ]
         self.stop_ev = threading.Event()
         super().__init__(("127.0.0.1", 0), _MockDaemonHandler)
 
@@ -282,19 +285,33 @@ class PeerAdapterTests(unittest.TestCase):
     def test_concept_rotation_samples_beyond_top_20(self):
         srv = MockDaemonServer()
         srv.concepts = (
-            [{"name": "a tall gray form", "count": 90}, {"name": "syslog", "count": 50}]
-            + [{"name": f"concept{i:02d}", "count": i % 5} for i in range(40)]
+            [
+                {"id": 1000, "gloss": "a tall gray form", "category": "noun", "grounded": 90},
+                {"id": 1001, "gloss": "syslog", "category": "noun", "grounded": 50},
+                {"id": 1002, "gloss": "chase", "category": "relation", "names": ["chase(en)"], "grounded": 10},
+            ]
+            + [
+                {
+                    "id": i,
+                    "gloss": f"gloss {i:02d}",
+                    "category": "noun",
+                    "names": [f"concept{i:02d}(en)", f"kavram{i:02d}(tr)"],
+                    "grounded": i % 5,
+                }
+                for i in range(40)
+            ]
         )
         srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
         srv_t.start()
         addr = f"127.0.0.1:{srv.server_address[1]}"
         try:
             with mock.patch.object(peer_mod, "sign", side_effect=lambda req: json.dumps(req).encode("utf-8")):
-                entries = peer_mod.fetch_concept_entries(addr)
+                entries = peer_mod.fetch_concept_entries(addr, lang="en")
             names = [e["name"] for e in entries]
             self.assertEqual(len(names), 40)
             self.assertNotIn("a tall gray form", names)
             self.assertNotIn("syslog", names)
+            self.assertNotIn("chase", names)
 
             seen = set()
             sampled_union = set()
@@ -310,7 +327,7 @@ class PeerAdapterTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_immediate_repair_and_journal(self):
+    def test_immediate_repair_skips_duplicates_and_logs_journal(self):
         srv = MockDaemonServer()
         def _tell_reply(text, _req):
             if "fast" in text:
@@ -342,6 +359,9 @@ class PeerAdapterTests(unittest.TestCase):
                 calls.append((system_prompt, question))
                 if len(calls) == 1:
                     return "Wet iron rusts fast. Trailing clause."
+                if len(calls) == 2:
+                    # Article-only tweak should be rejected as duplicate normalized clause.
+                    return "a wet iron rusts fast."
                 return "Wet iron rusts."
 
             with mock.patch.object(peer_mod, "sign", side_effect=lambda req: json.dumps(req).encode("utf-8")):
@@ -350,7 +370,7 @@ class PeerAdapterTests(unittest.TestCase):
                         addr, "ai-peer", "cmd", "", "cat", 1.0, False,
                         max_replies=1, active=True, interval=10.0,
                         control_file=ctrl, journal_file=journal, quiz_every=0,
-                        max_repairs=2, repair_delay=0.0,
+                        max_repairs=3, repair_delay=0.0,
                     )
             with srv.req_lock:
                 sent_texts = [r["content"] for r in srv.requests if r.get("cmd") == "tell"]
@@ -368,6 +388,14 @@ class PeerAdapterTests(unittest.TestCase):
         srv.stop_ev.set()
         srv.shutdown()
         srv.server_close()
+
+    def test_quiz_grading_rejects_naming_fallback(self):
+        self.assertEqual(
+            peer_mod.grade_quiz_reply("Bird have feathers names have. I have seen it 73 times."),
+            "fallback_misread",
+        )
+        self.assertEqual(peer_mod.grade_quiz_reply("Yes, a nail is metal."), "retained_firm")
+        self.assertEqual(peer_mod.grade_quiz_reply("Probably, a swan is a bird."), "retained_hedged")
 
     def test_retention_quiz_and_human_mention_wakeup(self):
         srv = MockDaemonServer()

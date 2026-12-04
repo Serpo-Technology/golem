@@ -62,8 +62,8 @@ REPAIR_PROMPT = (
 )
 
 QUIZ_PROMPT = (
-    "Ask GOLEM ONE short yes/no or 'what is X?' verification question (4 to 7 words) "
-    "to test whether it remembers the given taught fact. Output ONLY the question."
+    "Ask GOLEM ONE short verification question (4 to 7 words), preferring 'Is a X a Y?' "
+    "or 'What is a X?', to test whether it remembers the given taught fact. Output ONLY the question."
 )
 
 _NOISY_CONCEPT_WORDS = {
@@ -121,7 +121,39 @@ def is_teachable_concept(name):
     return True
 
 
-def fetch_concept_entries(addr):
+def _strip_lang_tag(entry):
+    s = (entry or "").strip()
+    if s.endswith(")") and "(" in s:
+        base, tag = s.rsplit("(", 1)
+        return base.strip(), tag[:-1].strip().lower()
+    return s, ""
+
+
+def _pick_concept_label(raw_obj, lang="en"):
+    want = (lang or "en").strip().lower()
+    names = raw_obj.get("names") or raw_obj.get("Names") or []
+    if isinstance(names, list) and names:
+        fallback = ""
+        for item in names:
+            word, tag = _strip_lang_tag(str(item))
+            if not is_teachable_concept(word):
+                continue
+            if tag == want or (not want and word):
+                return word
+            if not fallback:
+                fallback = word
+        if fallback:
+            return fallback
+    legacy = (raw_obj.get("name") or raw_obj.get("Name") or "").strip()
+    if legacy and is_teachable_concept(legacy):
+        return legacy
+    gloss = (raw_obj.get("gloss") or raw_obj.get("Gloss") or "").strip()
+    if not names and gloss and is_teachable_concept(gloss):
+        return gloss
+    return ""
+
+
+def fetch_concept_entries(addr, lang="en"):
     try:
         resp = send_req(addr, {"cmd": "concepts"}, timeout=10)
     except Exception:
@@ -131,12 +163,19 @@ def fetch_concept_entries(addr):
     entries = []
     seen = set()
     for c in resp["concepts"]:
-        name = (c.get("name") or c.get("Name") or "").strip()
+        cat = (c.get("category") or c.get("Category") or "").strip().lower()
+        if cat == "relation":
+            continue
+        name = _pick_concept_label(c, lang=lang)
         key = name.lower()
         if not name or key in seen or not is_teachable_concept(name):
             continue
         seen.add(key)
-        count = c.get("count")
+        count = c.get("grounded")
+        if count is None:
+            count = c.get("Grounded")
+        if count is None:
+            count = c.get("count")
         if count is None:
             count = c.get("Count")
         if count is None:
@@ -145,8 +184,8 @@ def fetch_concept_entries(addr):
     return entries
 
 
-def fetch_concepts(addr, limit=0):
-    words = [e["name"] for e in fetch_concept_entries(addr)]
+def fetch_concepts(addr, limit=0, lang="en"):
+    words = [e["name"] for e in fetch_concept_entries(addr, lang=lang)]
     return words[:limit] if limit and limit > 0 else words
 
 
@@ -215,6 +254,15 @@ def classify_teach_reply(reply):
     return "understood"
 
 
+def _norm_clause(text):
+    t = re.sub(r"[.!?,\"'`]+", "", (text or "").strip().lower())
+    t = " ".join(t.split())
+    for art in ("a ", "an ", "the "):
+        if t.startswith(art):
+            return t[len(art):].strip()
+    return t
+
+
 def grade_quiz_reply(reply):
     t = (reply or "").strip().lower()
     if not t:
@@ -223,6 +271,8 @@ def grade_quiz_reply(reply):
         return "misunderstood"
     if is_unknown_reply(t):
         return "unknown"
+    if " names " in t and ("i have seen it" in t or "seen it " in t):
+        return "fallback_misread"
     if any(w in t for w in ("probably", "perhaps", "maybe", "might")):
         return "retained_hedged"
     return "retained_firm"
@@ -524,16 +574,18 @@ def _build_active_prompt(recent_turns, focus_concepts, topic, recent_self):
     return "\n".join(lines)
 
 
-def _build_repair_prompt(failed_sent, golem_reply, recent_turns):
+def _build_repair_prompt(failed_sent, golem_reply, recent_turns, tried=None):
     lines = [
         f"Your sentence: {failed_sent}",
         f"GOLEM replied: {golem_reply}",
     ]
+    if tried:
+        lines.append("Do not repeat or merely swap articles on: " + " | ".join(tried[-4:]))
     if recent_turns:
         lines.append("Recent context:")
         for spk, txt in list(recent_turns)[-6:]:
             lines.append(f"  {spk}: {txt}")
-    lines.append("Rephrase into ONE tiny simpler sentence (3 to 5 words) or define the unknown word directly:")
+    lines.append("Write ONE genuinely simpler 3 to 5 word fact or define the unknown noun/verb directly:")
     return "\n".join(lines)
 
 
@@ -631,6 +683,8 @@ def run(
         nonlocal last_err
         cur_lang = active_cfg.get("lang") or "en"
         cur_sent, cur_reply = failed_sent, reply_text
+        tried = {_norm_clause(failed_sent)}
+        tried_raw = [failed_sent]
         for attempt in range(max_repairs):
             if repair_delay > 0:
                 time.sleep(repair_delay)
@@ -639,7 +693,7 @@ def run(
                     active_cfg["backend"],
                     active_cfg["model"],
                     active_cfg["cmd"],
-                    _build_repair_prompt(cur_sent, cur_reply, recent_turns),
+                    _build_repair_prompt(cur_sent, cur_reply, recent_turns, tried_raw),
                     lang=cur_lang,
                     system_prompt=REPAIR_PROMPT,
                 )
@@ -652,6 +706,11 @@ def run(
             if not rep_sents:
                 continue
             cand = rep_sents[0]
+            norm_cand = _norm_clause(cand)
+            if not norm_cand or norm_cand in tried:
+                continue
+            tried.add(norm_cand)
+            tried_raw.append(cand)
             print(f"{source} [repair {attempt + 1}]> {cand}", flush=True)
             recent_self.append(cand)
             recent_turns.append((source, cand))
@@ -768,8 +827,9 @@ def run(
 
     def refresh_focus(now, active_cfg, force_rotate=False):
         nonlocal cached_entries, last_concepts_at, focus_concepts
+        cur_lang = active_cfg.get("lang", "en")
         if now - last_concepts_at >= 60.0 or not cached_entries:
-            cached_entries = fetch_concept_entries(addr)
+            cached_entries = fetch_concept_entries(addr, lang=cur_lang)
             last_concepts_at = now
         if active_cfg.get("topic"):
             focus_concepts = []

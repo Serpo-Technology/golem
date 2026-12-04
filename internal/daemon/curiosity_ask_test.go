@@ -205,3 +205,53 @@ func TestIdleCuriosityInitiatesAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected askedGoals deduplication to skip already-asked topic")
 	}
 }
+
+func TestIdleCuriositySkipsFunctionInflections(t *testing.T) {
+	d, _ := testDaemon(t)
+	for _, bad := range []string{"has", "having", "does", "something", "means", "form"} {
+		if d.isCleanCuriosityTopic(bad) {
+			t.Fatalf("expected %q rejected as curiosity topic", bad)
+		}
+	}
+	if !d.isCleanCuriosityTopic("cobalt") {
+		t.Fatal("expected clean unknown content noun cobalt accepted as curiosity topic")
+	}
+}
+
+func TestAlreadyGroundedIsAConfirmedWithoutToldEdge(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+	mkWord := func(w string, targetID uint64) {
+		wf := &memory.Fragment{Kind: memory.KindWord, Channel: "tell", Content: w, Lang: "en", Weight: 1.0, Time: now}
+		wid, err := s.Encode(wf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLinkRel(wid, targetID, memory.RelNames, 0.9); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swan := &memory.Fragment{Kind: memory.KindConcept, Channel: "vision", Category: "noun", Content: "a white gliding swan", Weight: 1.0, Time: now}
+	swanID, err := s.Encode(swan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bird := &memory.Fragment{Kind: memory.KindConcept, Channel: "abstraction", Category: "noun", Content: "abs:en:bird", Weight: 1.0, Time: now}
+	birdID, err := s.Encode(bird)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLinkRel(birdID, swanID, memory.RelGrounds, 0.9); err != nil {
+		t.Fatal(err)
+	}
+	mkWord("swan", swanID)
+	mkWord("bird", birdID)
+
+	resp := say(t, d, "A swan is a bird")
+	if !strings.HasPrefix(strings.ToLower(resp.Say), "yes") {
+		t.Fatalf("expected affirmative confirmation for already-grounded is-a, got %q", resp.Say)
+	}
+	if links, err := s.LinksFromRel([]uint64{swanID}, memory.RelToldIsA); err != nil || len(links) != 0 {
+		t.Fatalf("expected zero RelToldIsA edges added for grounded membership, got %d (err=%v)", len(links), err)
+	}
+}

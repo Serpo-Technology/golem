@@ -1856,8 +1856,25 @@ func (d *Daemon) planToldIsA(frame grammar.Frame, raw string, momentID uint64) (
 		if cat == nil || (!d.isCategory(cat) && !d.isTheoreticalCategory(cat.ID)) {
 			return "", false // the predicate is not a known or theoretical category: a naming or a property, not membership
 		}
-		if member != nil && (member.ID == cat.ID || d.isA(member.ID, cat.ID) || d.isA(cat.ID, member.ID)) {
-			return "", false // an identity, already grounded, or reverse-hierarchy cycle: leave it
+		if member != nil && (member.ID == cat.ID || d.isA(cat.ID, member.ID)) {
+			return "", false // an identity or reverse-hierarchy cycle: leave it
+		}
+		if member != nil && d.isA(member.ID, cat.ID) {
+			// The membership is already grounded: confirm it affirmatively
+			// without writing a redundant RelToldIsA edge.
+			d.noteFocus(member)
+			memberName, properSubj := d.subjectNPForIsA(member, frame.Lang)
+			catName := d.gram.IndefiniteIn(frame.Lang, d.conceptName(cat.ID, cat.Content, frame.Lang))
+			clause := d.realizeAs(frame.Lang, grammar.Frame{
+				Force:   grammar.ForceStatement,
+				Agent:   grammar.Term{Phrase: memberName},
+				Action:  grammar.Term{Phrase: "be"},
+				Patient: grammar.Term{Phrase: catName},
+			}, d.chem.Snapshot())
+			if properSubj {
+				return d.realizePolarPrefixKeepCase(frame.Lang, clause, true, false, false), true
+			}
+			return d.realizePolarPrefix(frame.Lang, clause, true, false, false), true
 		}
 		if member == nil {
 			// The thing is new: introduce it as a concept so the told membership has something
