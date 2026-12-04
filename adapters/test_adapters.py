@@ -75,6 +75,8 @@ class MockDaemonServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.sub_queues = set()
         self.sub_lock = threading.Lock()
         self.voice_enabled = True
+        self.tell_fn = None
+        self.concepts = [{"name": "wolf"}, {"name": "cat"}]
         self.stop_ev = threading.Event()
         super().__init__(("127.0.0.1", 0), _MockDaemonHandler)
 
@@ -122,7 +124,7 @@ class _MockDaemonHandler(socketserver.StreamRequestHandler):
                 "chem": {"Dopamine": 0.4, "Serotonin": 0.8},
             }
         elif cmd == "concepts":
-            resp = {"ok": True, "concepts": [{"name": "wolf"}, {"name": "cat"}]}
+            resp = {"ok": True, "concepts": list(srv.concepts)}
         elif cmd == "see":
             resp = {
                 "ok": True,
@@ -146,7 +148,10 @@ class _MockDaemonHandler(socketserver.StreamRequestHandler):
                 },
             }
         elif cmd == "tell":
-            resp = {"ok": True, "say": "Noted: " + req.get("content", "")}
+            if srv.tell_fn is not None:
+                resp = {"ok": True, "say": srv.tell_fn(req.get("content", ""), req)}
+            else:
+                resp = {"ok": True, "say": "Noted: " + req.get("content", "")}
         elif cmd == "voice":
             arg = req.get("arg", "status")
             if arg == "on":
@@ -269,6 +274,174 @@ class PeerAdapterTests(unittest.TestCase):
                     self.assertGreaterEqual(len(tells), 2)
                     self.assertEqual(tells[0]["source"], "ai-peer")
                     self.assertTrue(os.path.exists(os.path.join(tmp, "peer-control.status.json")))
+
+        srv.stop_ev.set()
+        srv.shutdown()
+        srv.server_close()
+
+    def test_concept_rotation_samples_beyond_top_20(self):
+        srv = MockDaemonServer()
+        srv.concepts = (
+            [{"name": "a tall gray form", "count": 90}, {"name": "syslog", "count": 50}]
+            + [{"name": f"concept{i:02d}", "count": i % 5} for i in range(40)]
+        )
+        srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_t.start()
+        addr = f"127.0.0.1:{srv.server_address[1]}"
+        try:
+            with mock.patch.object(peer_mod, "sign", side_effect=lambda req: json.dumps(req).encode("utf-8")):
+                entries = peer_mod.fetch_concept_entries(addr)
+            names = [e["name"] for e in entries]
+            self.assertEqual(len(names), 40)
+            self.assertNotIn("a tall gray form", names)
+            self.assertNotIn("syslog", names)
+
+            seen = set()
+            sampled_union = set()
+            rng = peer_mod.random.Random(42)
+            for _ in range(3):
+                batch = peer_mod.sample_concept_focus(entries, seen, k=14, rng=rng)
+                self.assertEqual(len(batch), 14)
+                sampled_union.update(batch)
+            self.assertGreater(len(sampled_union), 25)
+            self.assertTrue(any(n >= "concept20" for n in sampled_union))
+        finally:
+            srv.stop_ev.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_immediate_repair_and_journal(self):
+        srv = MockDaemonServer()
+        def _tell_reply(text, _req):
+            if "fast" in text:
+                return "I did not understand that."
+            return "I see."
+        srv.tell_fn = _tell_reply
+        srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_t.start()
+        addr = f"127.0.0.1:{srv.server_address[1]}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = os.path.join(tmp, "peer-control.json")
+            journal = os.path.join(tmp, "peer-journal.jsonl")
+            with open(ctrl, "w", encoding="utf-8") as f:
+                json.dump({
+                    "paused": False,
+                    "active": True,
+                    "backend": "cmd",
+                    "cmd": "cat",
+                    "lang": "en",
+                    "topic": "",
+                    "interval": 10,
+                    "human_yield_sec": 45,
+                    "nudge_seq": 1,
+                }, f)
+
+            calls = []
+            def _fake_ask(backend, model, cmd_str, question, lang="en", system_prompt=""):
+                calls.append((system_prompt, question))
+                if len(calls) == 1:
+                    return "Wet iron rusts fast. Trailing clause."
+                return "Wet iron rusts."
+
+            with mock.patch.object(peer_mod, "sign", side_effect=lambda req: json.dumps(req).encode("utf-8")):
+                with mock.patch.object(peer_mod, "ask_peer", side_effect=_fake_ask):
+                    peer_mod.run(
+                        addr, "ai-peer", "cmd", "", "cat", 1.0, False,
+                        max_replies=1, active=True, interval=10.0,
+                        control_file=ctrl, journal_file=journal, quiz_every=0,
+                        max_repairs=2, repair_delay=0.0,
+                    )
+            with srv.req_lock:
+                sent_texts = [r["content"] for r in srv.requests if r.get("cmd") == "tell"]
+            self.assertEqual(sent_texts, ["Wet iron rusts fast", "Wet iron rusts"])
+            with open(os.path.join(tmp, "peer-control.status.json"), "r", encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertEqual(st["misunderstood"], 1)
+            self.assertEqual(st["repaired"], 1)
+            self.assertEqual(st["understood"], 1)
+            with open(journal, "r", encoding="utf-8") as f:
+                recs = [json.loads(line) for line in f]
+            self.assertEqual([r["kind"] for r in recs], ["teach", "repair"])
+            self.assertEqual([r["outcome"] for r in recs], ["misunderstood", "understood"])
+
+        srv.stop_ev.set()
+        srv.shutdown()
+        srv.server_close()
+
+    def test_retention_quiz_and_human_mention_wakeup(self):
+        srv = MockDaemonServer()
+        def _tell_reply(text, _req):
+            if text.endswith("?"):
+                return "Yes."
+            return "I see."
+        srv.tell_fn = _tell_reply
+        srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_t.start()
+        addr = f"127.0.0.1:{srv.server_address[1]}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = os.path.join(tmp, "peer-control.json")
+            journal = os.path.join(tmp, "peer-journal.jsonl")
+            for fact in ("A nail is metal", "Iron is strong", "A hammer is a tool"):
+                peer_mod.journal_append(journal, {
+                    "ts": 1.0, "kind": "teach", "sent": fact, "reply": "I see.", "outcome": "understood", "focus": "iron",
+                })
+            with open(ctrl, "w", encoding="utf-8") as f:
+                json.dump({
+                    "paused": False,
+                    "active": True,
+                    "backend": "cmd",
+                    "cmd": "cat",
+                    "lang": "en",
+                    "topic": "",
+                    "interval": 10,
+                    "human_yield_sec": 300,
+                    "nudge_seq": 0,
+                }, f)
+
+            def _fake_ask(backend, model, cmd_str, question, lang="en", system_prompt=""):
+                if "Taught fact to verify:" in question:
+                    return "Is a nail metal?"
+                return "Iron bends when heated."
+
+            with mock.patch.object(peer_mod, "sign", side_effect=lambda req: json.dumps(req).encode("utf-8")):
+                with mock.patch.object(peer_mod, "ask_peer", side_effect=_fake_ask):
+                    runner = threading.Thread(
+                        target=peer_mod.run,
+                        args=(addr, "ai-peer", "cmd", "", "cat", 1.0, False),
+                        kwargs={
+                            "max_replies": 2,
+                            "active": True,
+                            "interval": 10.0,
+                            "control_file": ctrl,
+                            "journal_file": journal,
+                            "quiz_every": 1,
+                            "human_yield_sec": 300.0,
+                        },
+                        daemon=True,
+                    )
+                    runner.start()
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline:
+                        with srv.req_lock:
+                            if any(r.get("cmd") == "tell" for r in srv.requests):
+                                break
+                        time.sleep(0.05)
+
+                    # Direct mention from human must wake ai-peer immediately despite 300s human_yield_sec.
+                    srv.push_event({"ev": "heard", "cue": "architect", "tpl": "hey ai, explain iron"})
+                    runner.join(timeout=5.0)
+                    self.assertFalse(runner.is_alive())
+
+            with srv.req_lock:
+                sent_texts = [r["content"] for r in srv.requests if r.get("cmd") == "tell"]
+            self.assertIn("Is a nail metal?", sent_texts)
+            self.assertIn("Iron bends when heated", sent_texts)
+            with open(os.path.join(tmp, "peer-control.status.json"), "r", encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertEqual(st["quizzes"], 1)
+            self.assertEqual(st["quiz_hits"], 1)
 
         srv.stop_ev.set()
         srv.shutdown()
@@ -556,6 +729,15 @@ class ContinuousStreamBufferTests(unittest.TestCase):
             self.assertEqual(w.getframerate(), 16000)
             self.assertEqual(w.getnchannels(), 1)
             self.assertEqual(w.getnframes(), 20)
+
+    def test_ambient_noise_gate_adapts_and_triggers(self):
+        gate = hear_mod.AmbientGate(threshold=0.015, snr_mult=2.0, floor_alpha=0.15)
+        for _ in range(10):
+            ok, thr = gate.should_send(0.020)
+            self.assertFalse(ok)
+            self.assertGreaterEqual(thr, 0.035)
+        ok_spike, _ = gate.should_send(0.060)
+        self.assertTrue(ok_spike)
 
 
 if __name__ == "__main__":

@@ -114,6 +114,41 @@ func (d *Daemon) hearClip(channel string, data []byte, mime, lang string) (hearO
 	return d.hearClipWithStorage(channel, data, mime, lang, true)
 }
 
+type perceptEcho struct {
+	text string
+	at   time.Time
+}
+
+const ambientPerceptCooldown = 3 * time.Minute
+
+func isAmbientStreamChannel(ch string) bool {
+	return ch == "vision:camera" || ch == "vision:screen" || ch == "hearing:mic"
+}
+
+func (d *Daemon) shouldBroadcastPercept(ch, text string, bits float64, hasMotion bool) bool {
+	if text == "" {
+		return false
+	}
+	if !isAmbientStreamChannel(ch) {
+		return true
+	}
+	if d.lastPercept == nil {
+		d.lastPercept = make(map[string]perceptEcho)
+	}
+	if hasMotion {
+		d.lastPercept[ch] = perceptEcho{text: text, at: time.Now()}
+		return true
+	}
+	if prev, ok := d.lastPercept[ch]; ok && prev.text == text && time.Since(prev.at) < ambientPerceptCooldown {
+		return false
+	}
+	if d.stat(ch).Observed >= 4 && bits < d.cfg.SurpriseThreshold {
+		return false
+	}
+	d.lastPercept[ch] = perceptEcho{text: text, at: time.Now()}
+	return true
+}
+
 func (d *Daemon) hearClipWithStorage(channel string, data []byte, mime, lang string, saveMedia bool) (hearOutcome, error) {
 	samples, sr, err := DecodeWAV(data)
 	if err != nil {
@@ -247,8 +282,9 @@ func (d *Daemon) planMediaQuestion(frame grammar.Frame, raw string) (string, boo
 // ingestMediaParts processes one or more visual and/or audio attachments on a
 // request (single image, camera/screen frame, video keyframe sequence + audio
 // track, or standalone audio clip), linking co-occurring sight and sound moments
-// via RelTemporal and returning a combined PerceptInfo and spoken summary.
-func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, uint64, error) {
+// via RelTemporal and returning a combined PerceptInfo, spoken summary, last
+// fragment ID, and whether any ingested part crossed the conscious gate.
+func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, uint64, float64, error) {
 	parts := req.Frames
 	if len(parts) == 0 && len(req.Media) > 0 {
 		kind := "image"
@@ -263,7 +299,7 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 		}}
 	}
 	if len(parts) == 0 {
-		return nil, "", 0, nil
+		return nil, "", 0, 0, nil
 	}
 
 	var (
@@ -273,6 +309,7 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 		visualIDs    []uint64
 		audioIDs     []uint64
 		lastFragID   uint64
+		maxBits      float64
 		lastVisual   seeOutcome
 		hasVisual    bool
 		lastAudio    hearOutcome
@@ -305,11 +342,14 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 			saveMedia := !req.Ephemeral && !p.Ephemeral
 			out, err := d.hearClipWithStorage(ch, p.Data, p.Mime, req.Lang, saveMedia)
 			if err != nil {
-				return nil, "", 0, err
+				return nil, "", 0, 0, err
 			}
 			hasAudio = true
 			lastAudio = out
 			lastFragID = out.FragID
+			if out.Observe.Bits > maxBits {
+				maxBits = out.Observe.Bits
+			}
 			audioIDs = append(audioIDs, out.FragID)
 			d.heardSummary = out.Say
 			for _, f := range out.Features {
@@ -327,12 +367,15 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 			saveMedia := !req.Ephemeral && !p.Ephemeral
 			out, ok := d.seeFrameWithStorage(ch, p.Data, req.Lang, p.Caption, saveMedia)
 			if !ok {
-				return nil, "", 0, fmt.Errorf("the image could not be made out")
+				return nil, "", 0, 0, fmt.Errorf("the image could not be made out")
 			}
 			visualFrames++
 			hasVisual = true
 			lastVisual = out
 			lastFragID = out.FragID
+			if out.Observe.Bits > maxBits {
+				maxBits = out.Observe.Bits
+			}
 			visualIDs = append(visualIDs, out.FragID)
 			d.sawFragID = out.FragID
 			d.sawSummary = out.Say
@@ -390,5 +433,5 @@ func (d *Daemon) ingestMediaParts(req wire.Request) (*wire.PerceptInfo, string, 
 		percept.Features = append(percept.Features, f)
 	}
 	sort.Strings(percept.Features)
-	return percept, strings.Join(sayParts, " "), lastFragID, nil
+	return percept, strings.Join(sayParts, " "), lastFragID, maxBits, nil
 }

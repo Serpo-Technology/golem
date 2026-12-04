@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golem/internal/config"
 	"golem/internal/events"
@@ -168,4 +169,135 @@ func TestEphemeralSeeAndHearSkipDiskMediaWrite(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("expected 0 media files written to disk for ephemeral stream percepts, got %d", len(entries))
 	}
+}
+
+func TestRealizePerceptSkipsTautologicalSelfMatch(t *testing.T) {
+	d, s := testDaemon(t)
+	now := time.Now()
+
+	selfVis := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "vision", Content: "a tall gray spotted form", Weight: 0.5, Time: now}
+	if _, err := s.Encode(selfVis); err != nil {
+		t.Fatal(err)
+	}
+	gotSelfVis := d.realizeVisualPercept("en", sighting{}, "a tall gray spotted form", selfVis, nil)
+	if strings.Contains(gotSelfVis, "It looks like") {
+		t.Fatalf("expected self-caption match omitted, got %q", gotSelfVis)
+	}
+
+	namedVis := &memory.Fragment{Kind: memory.KindConcept, Channel: "tell", Content: "ball", Weight: 0.9, Time: now}
+	if _, err := s.Encode(namedVis); err != nil {
+		t.Fatal(err)
+	}
+	gotNamedVis := d.realizeVisualPercept("en", sighting{}, "a round red form", namedVis, nil)
+	if !strings.Contains(gotNamedVis, "It looks like a ball.") {
+		t.Fatalf("expected named visual recognition kept, got %q", gotNamedVis)
+	}
+
+	selfAud := &memory.Fragment{Kind: memory.KindEpisodic, Channel: "hearing", Content: "a quiet low warm tonal burst", Weight: 0.5, Time: now}
+	if _, err := s.Encode(selfAud); err != nil {
+		t.Fatal(err)
+	}
+	gotSelfAud := d.realizeAuditoryPercept("en", AcousticDescriptors{}, "a quiet low warm tonal burst", selfAud)
+	if strings.Contains(gotSelfAud, "It sounds like") {
+		t.Fatalf("expected auditory self-caption match omitted, got %q", gotSelfAud)
+	}
+}
+
+func TestHabituatedAmbientPerceptSuppressesBroadcast(t *testing.T) {
+	d, _ := testDaemon(t)
+	d.home = t.TempDir()
+	log, err := events.Open(d.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	d.events = log
+	d.voiceOn = true
+
+	tone := synthSineWAV(440, 0.25, 0.25, 16000)
+	firstResp, _, _ := d.handle(wire.Request{
+		Cmd:       "hear",
+		Channel:   "hearing:mic",
+		Media:     tone,
+		Mime:      "audio/wav",
+		Ephemeral: true,
+	}, nil)
+	if !firstResp.OK || firstResp.Observe == nil || firstResp.Observe.FragmentID == 0 {
+		t.Fatalf("expected first ambient sound to encode, got %+v", firstResp)
+	}
+	if !strings.Contains(readEventFile(t, d.home), `"channel":"percept"`) {
+		t.Fatalf("expected first ambient sound to broadcast percept")
+	}
+
+	// Immediate repeat is suppressed by repeat cooldown even when predictor is young.
+	beforeRepeat := readEventFile(t, d.home)
+	repResp, _, _ := d.handle(wire.Request{
+		Cmd:       "hear",
+		Channel:   "hearing:mic",
+		Media:     tone,
+		Mime:      "audio/wav",
+		Ephemeral: true,
+	}, nil)
+	if !repResp.OK {
+		t.Fatalf("repeat hear failed: %+v", repResp)
+	}
+	afterRepeat := readEventFile(t, d.home)
+	if strings.Contains(afterRepeat[len(beforeRepeat):], `"channel":"percept"`) {
+		t.Fatalf("immediate repeat must not broadcast percept, added:\n%s", afterRepeat[len(beforeRepeat):])
+	}
+
+	// After >=4 observations, low-surprise background sound remains suppressed even past cooldown.
+	for i := 0; i < 4; i++ {
+		_, _, _ = d.handle(wire.Request{
+			Cmd:       "hear",
+			Channel:   "hearing:mic",
+			Media:     tone,
+			Mime:      "audio/wav",
+			Ephemeral: true,
+		}, nil)
+	}
+	prev := d.lastPercept["hearing:mic"]
+	prev.at = time.Now().Add(-ambientPerceptCooldown - time.Minute)
+	d.lastPercept["hearing:mic"] = prev
+
+	beforeHab := readEventFile(t, d.home)
+	habResp, _, _ := d.handle(wire.Request{
+		Cmd:       "hear",
+		Channel:   "hearing:mic",
+		Media:     tone,
+		Mime:      "audio/wav",
+		Ephemeral: true,
+	}, nil)
+	if !habResp.OK {
+		t.Fatalf("habituated hear failed: %+v", habResp)
+	}
+	afterHab := readEventFile(t, d.home)
+	if strings.Contains(afterHab[len(beforeHab):], `"channel":"percept"`) {
+		t.Fatalf("habituated hearing:mic clip must not broadcast percept even past cooldown, added:\n%s", afterHab[len(beforeHab):])
+	}
+
+	// Explicit user-initiated "hearing" channel still emits direct "speech".
+	beforeExplicit := readEventFile(t, d.home)
+	expResp, _, _ := d.handle(wire.Request{
+		Cmd:     "hear",
+		Channel: "hearing",
+		Media:   tone,
+		Mime:    "audio/wav",
+	}, nil)
+	if !expResp.OK {
+		t.Fatalf("explicit hear failed: %+v", expResp)
+	}
+	afterExplicit := readEventFile(t, d.home)
+	if !strings.Contains(afterExplicit[len(beforeExplicit):], `"channel":"speech"`) {
+		t.Fatalf("explicit hearing channel should emit speech event, added:\n%s", afterExplicit[len(beforeExplicit):])
+	}
+}
+
+func readEventFile(t *testing.T, home string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(home, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }

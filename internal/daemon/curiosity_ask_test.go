@@ -166,3 +166,42 @@ func TestGoalPursuitSilentWhenVoiceOff(t *testing.T) {
 		t.Fatalf("expected no say event with voice off, got %v", said)
 	}
 }
+
+func TestIdleCuriosityInitiatesAndDeduplicates(t *testing.T) {
+	d, s := testDaemon(t)
+	d.home = t.TempDir()
+	log, err := events.Open(d.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	d.events = log
+	d.voiceOn = true
+
+	now := time.Now()
+	frag := &memory.Fragment{Kind: memory.KindWord, Channel: "tell", Content: "cobalt", Lang: "en", Weight: 0.4, Time: now}
+	fragID, err := s.Encode(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.recent = append(d.recent, recentMoment{
+		id:       fragID,
+		template: "cobalt",
+		channel:  "tell",
+		at:       now.Add(-2 * time.Minute),
+	})
+	d.lastObs = now.Add(-2 * time.Minute)
+	d.lastIdleAsk = now.Add(-10 * time.Minute)
+
+	if !d.maybeInitiateCuriosity(now) {
+		t.Fatal("expected idle curiosity question to fire for weakly grounded recent word")
+	}
+	said := readSayEvents(t, d.home)
+	if len(said) != 1 || !strings.Contains(strings.ToLower(said[0]), "cobalt") {
+		t.Fatalf("expected curiosity question about cobalt, got %v", said)
+	}
+	// Repeating later in the same wake must not ask the exact same topic again.
+	if d.maybeInitiateCuriosity(now.Add(10 * time.Minute)) {
+		t.Fatalf("expected askedGoals deduplication to skip already-asked topic")
+	}
+}

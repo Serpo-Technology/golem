@@ -87,10 +87,12 @@ type Daemon struct {
 	// timestamp, per-wake deduplication map, and the most recent trusted
 	// utterance that failed to frame.
 	lastGoalAsk   time.Time
+	lastIdleAsk   time.Time
 	askedGoals    map[string]bool
 	lastStuckText string
 	lastVisionLum []float64
 	visionTracks  map[string]visionTrack
+	lastPercept   map[string]perceptEcho
 
 	// pendingRetune is the one self-tuning wish the nightly review may hold
 	// at a time: formed from the experiment trail, built by the retune act
@@ -909,6 +911,7 @@ func New(home string, cfg config.Config, out io.Writer) (*Daemon, error) {
 		held:         newHeldStore(),
 		voiceOn:      cfg.Channels.Voice,
 		voiceName:    cfg.Channels.VoiceName,
+		lastIdleAsk:  time.Now(),
 		seenSigs:     make(map[string]int64),
 	}
 	// The architect's public key is decoded once; a malformed key is a
@@ -2879,7 +2882,7 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 				Caption: req.Content,
 			}}
 		}
-		percept, say, fragID, err := d.ingestMediaParts(req)
+		percept, say, fragID, maxBits, err := d.ingestMediaParts(req)
 		if err != nil {
 			return wire.Response{Error: err.Error()}, false, false
 		}
@@ -2887,8 +2890,11 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		if percept != nil && percept.Channel != "" {
 			perceptCh = percept.Channel
 		}
+		hasMotion := percept != nil && len(percept.MotionEvents) > 0
 		if strings.HasPrefix(perceptCh, "vision:") || strings.HasPrefix(perceptCh, "hearing:") {
-			d.speakOn("percept", say)
+			if d.shouldBroadcastPercept(perceptCh, say, maxBits, hasMotion) {
+				d.speakOn("percept", say)
+			}
 		} else {
 			d.speak(say)
 		}
@@ -2917,7 +2923,9 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		}
 		d.heardSummary = out.Say
 		if strings.HasPrefix(out.Channel, "hearing:") {
-			d.speakOn("percept", out.Say)
+			if d.shouldBroadcastPercept(out.Channel, out.Say, out.Observe.Bits, false) {
+				d.speakOn("percept", out.Say)
+			}
 		} else {
 			d.speak(out.Say)
 		}
@@ -2933,9 +2941,11 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 				AudioSummary: out.Caption,
 			},
 		}
-		if seeds, err := d.store.FragmentsByIDs([]uint64{out.FragID}); err == nil && len(seeds) == 1 {
-			if cloud, err := d.spread(seeds); err == nil {
-				resp.Fragments = cloud
+		if out.FragID != 0 {
+			if seeds, err := d.store.FragmentsByIDs([]uint64{out.FragID}); err == nil && len(seeds) == 1 {
+				if cloud, err := d.spread(seeds); err == nil {
+					resp.Fragments = cloud
+				}
 			}
 		}
 		return resp, false, false
@@ -2990,12 +3000,13 @@ func (d *Daemon) handle(req wire.Request, reply chan wire.Response) (resp wire.R
 		var mediaFragID uint64
 		d.turnHadMedia = false
 		if len(req.Media) > 0 || len(req.Frames) > 0 {
+			d.turnHadMedia = true
 			var err error
-			mediaPercept, mediaSay, mediaFragID, err = d.ingestMediaParts(req)
+			mediaPercept, mediaSay, mediaFragID, _, err = d.ingestMediaParts(req)
 			if err != nil {
+				d.turnHadMedia = false
 				return wire.Response{Error: err.Error()}, false, false
 			}
-			d.turnHadMedia = true
 		}
 		defer func() { d.turnHadMedia = false }()
 		if strings.TrimSpace(req.Content) == "" {

@@ -38,6 +38,32 @@ SAMPLE_WIDTH = 2
 BYTES_PER_SEC = SAMPLE_RATE * SAMPLE_WIDTH
 
 
+class AmbientGate:
+    """Adaptive RMS noise-floor tracker for continuous microphone streams."""
+
+    def __init__(self, threshold=0.015, snr_mult=2.0, floor_alpha=0.15):
+        self.threshold = max(0.0, float(threshold))
+        self.snr_mult = max(1.0, float(snr_mult))
+        self.floor_alpha = min(1.0, max(0.01, float(floor_alpha)))
+        self.noise_floor = None
+
+    def effective_threshold(self):
+        if self.noise_floor is None:
+            return self.threshold
+        return max(self.threshold, self.noise_floor * self.snr_mult)
+
+    def should_send(self, rms):
+        rms = max(0.0, float(rms))
+        if self.noise_floor is None:
+            self.noise_floor = rms if rms < self.threshold * self.snr_mult else self.threshold
+        gate = self.effective_threshold()
+        if rms < gate:
+            self.noise_floor = (1.0 - self.floor_alpha) * self.noise_floor + self.floor_alpha * rms
+            return False, gate
+        self.noise_floor = 0.98 * self.noise_floor + 0.02 * rms
+        return True, gate
+
+
 class BoundedRingBuffer:
     """In-memory ring buffer bounded by both total byte size and item TTL."""
 
@@ -203,16 +229,17 @@ def _mic_ffmpeg_cmd(device):
 
 
 def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_interval=15.0,
-            buffer_mb=4.0, buffer_ttl=60.0, max_bytes=1024 * 1024, buffer_only=True):
+            buffer_mb=4.0, buffer_ttl=60.0, max_bytes=1024 * 1024, buffer_only=True, snr_mult=2.0):
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required on PATH for continuous microphone capture")
     chunk_bytes = max(SAMPLE_WIDTH * 160, int(chunk_sec * BYTES_PER_SEC))
     chunk_bytes -= chunk_bytes % SAMPLE_WIDTH
     ring = BoundedRingBuffer(max_bytes=int(buffer_mb * 1024 * 1024), ttl_sec=buffer_ttl)
+    gate = AmbientGate(threshold=threshold, snr_mult=snr_mult)
     last_sent_at = 0.0
     last_prune_at = time.time()
     print(
-        f"golem-hear: continuous mic stream ({chunk_sec}s windows, rms>={threshold}, "
+        f"golem-hear: continuous mic stream ({chunk_sec}s windows, rms>={threshold}, snr>={snr_mult}x, "
         f"cooldown={min_send_interval}s, ring<={buffer_mb}MB/{buffer_ttl}s, buffer_only={buffer_only}) -> {addr}",
         flush=True,
     )
@@ -231,7 +258,8 @@ def run_mic(addr, channel, chunk_sec, threshold, device, lang="", min_send_inter
                     ring.prune(now)
                     last_prune_at = now
                 rms = pcm_rms(pcm)
-                if rms < threshold:
+                ok_rms, _ = gate.should_send(rms)
+                if not ok_rms:
                     continue
                 if last_sent_at > 0 and min_send_interval > 0 and (now - last_sent_at) < min_send_interval:
                     continue
@@ -271,6 +299,7 @@ def main():
     ap.add_argument("--channel", default="", help="sensory channel (default: hearing or hearing:mic)")
     ap.add_argument("--chunk-sec", type=float, default=2.0, help="mic analysis window length in seconds")
     ap.add_argument("--threshold", type=float, default=0.015, help="minimum RMS loudness to send window")
+    ap.add_argument("--snr-mult", type=float, default=2.0, help="adaptive noise-floor multiplier above ambient RMS")
     ap.add_argument("--min-send-interval", type=float, default=15.0, help="minimum seconds between sent windows")
     ap.add_argument("--buffer-mb", type=float, default=4.0, help="max RAM ring buffer size in MB (default: 4)")
     ap.add_argument("--buffer-ttl", type=float, default=60.0, help="ring buffer window expiry in seconds (default: 60)")
@@ -298,6 +327,7 @@ def main():
             lang=args.lang, min_send_interval=args.min_send_interval,
             buffer_mb=args.buffer_mb, buffer_ttl=args.buffer_ttl,
             max_bytes=args.max_bytes, buffer_only=args.buffer_only,
+            snr_mult=args.snr_mult,
         )
     else:
         ap.error("specify --file <path> or --mic")

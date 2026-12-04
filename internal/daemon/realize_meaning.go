@@ -130,6 +130,24 @@ func (d *Daemon) realizeIndefForProfile(lang, name string) string {
 	return d.gram.IndefiniteIn(lang, name)
 }
 
+// isSelfCaptionMatch reports whether a recognized concept label merely
+// echoes the raw sensory caption that produced it.
+func isSelfCaptionMatch(np, recName, caption, captionEN string) bool {
+	norm := func(s string) string {
+		s = stripLeadingArticle(strings.ToLower(strings.Trim(strings.TrimSpace(s), " .!?\"'")))
+		return strings.TrimSpace(strings.TrimPrefix(s, "bir "))
+	}
+	cNorm := norm(caption)
+	ceNorm := norm(captionEN)
+	for _, cand := range []string{np, recName} {
+		n := norm(cand)
+		if n != "" && (n == cNorm || n == ceNorm) {
+			return true
+		}
+	}
+	return false
+}
+
 // realizeVisualPercept composes a spoken visual report from structured sight
 // meaning (measured caption, recognized concept, motion events) in lang via
 // memory-resident constructions (`see_report`, `looks_like`, `motion_report`).
@@ -151,10 +169,12 @@ func (d *Daemon) realizeVisualPercept(lang string, sight sighting, captionEN str
 			recName = recognized.Content
 		}
 		np := d.realizeIndefForProfile(lang, recName)
-		if line, ok := d.constructVary(lang, "looks_like", map[string]string{"name": np}); ok {
-			clauses = append(clauses, line)
-		} else {
-			clauses = append(clauses, "It looks like "+np+".")
+		if !isSelfCaptionMatch(np, recName, caption, captionEN) {
+			if line, ok := d.constructVary(lang, "looks_like", map[string]string{"name": np}); ok {
+				clauses = append(clauses, line)
+			} else {
+				clauses = append(clauses, "It looks like "+np+".")
+			}
 		}
 	}
 	if len(motion) > 0 {
@@ -209,10 +229,12 @@ func (d *Daemon) realizeAuditoryPercept(lang string, desc AcousticDescriptors, c
 			recName = recognized.Content
 		}
 		np := d.realizeIndefForProfile(lang, recName)
-		if line, ok := d.constructVary(lang, "sounds_like", map[string]string{"name": np}); ok {
-			clauses = append(clauses, line)
-		} else {
-			clauses = append(clauses, "It sounds like "+np+".")
+		if !isSelfCaptionMatch(np, recName, caption, captionEN) {
+			if line, ok := d.constructVary(lang, "sounds_like", map[string]string{"name": np}); ok {
+				clauses = append(clauses, line)
+			} else {
+				clauses = append(clauses, "It sounds like "+np+".")
+			}
 		}
 	}
 	return strings.Join(clauses, " ")
